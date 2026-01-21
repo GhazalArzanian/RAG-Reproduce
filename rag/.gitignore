@@ -1,0 +1,76 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual Environments
+venv/
+env/
+ENV/
+.venv
+local/venv/
+local/venv.*/
+*.bak/
+
+# Local development directories
+
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb
+
+# Model caches and data (large files)
+*.bin
+*.pt
+*.pth
+*.ckpt
+*.index
+*.faiss
+models/
+checkpoints/
+cache/
+*_cache/
+datasets_cache/
+hf_cache/
+
+# Logs
+*.log
+logs/
+wandb/
+
+# Evaluation results
+predictions.txt
+results/
+eval_results/
+
+# Secrets and config
+.env
+.env.local
+credentials.json
+*.key
+
+# Temporary files
+*.tmp
+*.temp
+scratch/
