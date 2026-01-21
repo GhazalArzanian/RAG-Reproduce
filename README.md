@@ -1,28 +1,40 @@
-<!---
-Copyright 2025 The HuggingFace Team. All rights reserved.
+# RAG Reproduction
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
+This repository contains code for reproducing RAG (Retrieval-Augmented Generation) models for academic research purposes.
 
-    http://www.apache.org/licenses/LICENSE-2.0
+RAG models tackle knowledge-intensive NLP tasks by combining a seq2seq model with a retrieval mechanism that provides relevant context documents at training and evaluation time.
 
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
--->
+Read more about RAG: https://arxiv.org/abs/2005.11401
 
-# Research projects
+## Repository Structure
 
-This repo contains various research projects using 🤗 Transformers. They are not maintained and require a specific
-version of 🤗 Transformers that is indicated in the requirements file of each folder. Updating them to the most recent version of the library will require some work.
+### rag/
+Main RAG implementation with fixed question encoder and trainable generator.
 
-To use any of them, just run the command
+- Fine-tuning scripts for RAG models
+- Evaluation scripts (end-to-end and retrieval-only)
+- Support for both PyTorch and Ray distributed retrieval
+- Custom knowledge dataset creation tools
+
+See [rag/README.md](rag/README.md) for detailed documentation.
+
+### rag-end2end-retriever/
+Extended RAG implementation enabling end-to-end training including the DPR context encoder.
+
+See [rag-end2end-retriever/README.md](rag-end2end-retriever/README.md) for detailed documentation.
+
+## Quick Start
+
 ```bash
+# Install dependencies
+cd rag/
 pip install -r requirements.txt
-```
-inside the folder of your choice.
 
-If you need help with any of those, contact the author(s), indicated at the top of the `README` of each folder.
+# See individual README files for usage instructions
+```
+
+## Authors
+@patrickvonplaten and @lhoestq
+
+## License
+Apache License 2.0
