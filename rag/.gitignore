@@ -19,6 +19,9 @@ local/venv.*/
 *.bak/
 
 # Local development directories
+local/data/dpr_data/
+local/datasets_cache/
+local/hf_cache/
 
 
 # IDE

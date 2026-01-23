@@ -142,13 +142,15 @@ def setup_dpr_data():
         print(f"  - {f.name}")
     print()
 
-    # Upload files to volume using batch_upload context manager
+    # Upload files to volume (force overwrite if exists)
     print("Uploading files to Modal volume...")
-    with dpr_data_volume.batch_upload() as batch:
-        for file_path in files:
-            remote_path = f"/{file_path.name}"
-            batch.put_file(str(file_path), remote_path)
-            print(f"Uploaded: {file_path.name}")
+    for file_path in files:
+        remote_path = f"/{file_path.name}"
+        dpr_data_volume.put_file(str(file_path), remote_path, force=True)
+        print(f"Uploaded: {file_path.name}")
+
+    # Commit changes to volume
+    dpr_data_volume.commit()
 
     print()
     print("DPR evaluation data uploaded successfully!")
