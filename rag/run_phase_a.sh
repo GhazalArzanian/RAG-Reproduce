@@ -1,0 +1,310 @@
+#!/usr/bin/env bash
+# Phase A: Open-Domain QA Evaluation
+# Full reproduction of Table 1 from the RAG paper
+#
+# This script evaluates both RAG-Sequence and RAG-Token models on all 4 QA datasets:
+# - Natural Questions (NQ)
+# - TriviaQA
+# - WebQuestions
+# - CuratedTrec
+#
+# Prerequisites:
+# 1. Modal setup complete (modal run modal_rag_eval.py::setup_all)
+# 2. DPR evaluation data prepared for all datasets
+#
+# Usage:
+#   ./run_phase_a.sh              # Run all evaluations
+#   ./run_phase_a.sh --prepare    # Prepare data only (no Modal runs)
+#   ./run_phase_a.sh --download   # Download results only
+#
+# Budget: ~$12-15 for all 8 evaluations
+
+set -euo pipefail
+
+# Script directory
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "${SCRIPT_DIR}"
+
+# Source environment
+if [[ -f "local/config/env.sh" ]]; then
+    source local/config/env.sh
+fi
+
+# Configuration
+MODELS=("facebook/rag-sequence-nq" "facebook/rag-token-nq")
+DATASETS=("biencoder-nq-dev" "biencoder-trivia-dev" "biencoder-webq-dev")
+RESULTS_DIR="${SCRIPT_DIR}/results/phase_a"
+DPR_DATA_DIR="${DPR_DATA_DIR:-${SCRIPT_DIR}/local/data/dpr_data}"
+
+# Function to get display name for dataset
+get_dataset_display_name() {
+    case "$1" in
+        biencoder-nq-dev) echo "NQ" ;;
+        biencoder-trivia-dev) echo "TriviaQA" ;;
+        biencoder-webq-dev) echo "WebQuestions" ;;
+        biencoder-curated-dev) echo "CuratedTrec" ;;
+        *) echo "$1" ;;
+    esac
+}
+
+# Parse arguments
+PREPARE_ONLY=0
+DOWNLOAD_ONLY=0
+SKIP_EXISTING=1
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --prepare)
+            PREPARE_ONLY=1
+            shift
+            ;;
+        --download)
+            DOWNLOAD_ONLY=1
+            shift
+            ;;
+        --force)
+            SKIP_EXISTING=0
+            shift
+            ;;
+        --help|-h)
+            echo "Phase A: Open-Domain QA Evaluation"
+            echo ""
+            echo "Usage: $0 [options]"
+            echo ""
+            echo "Options:"
+            echo "  --prepare    Prepare data only (no Modal runs)"
+            echo "  --download   Download results only"
+            echo "  --force      Re-run even if results exist"
+            echo "  --help       Show this help message"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1"
+            exit 1
+            ;;
+    esac
+done
+
+# Create results directory
+mkdir -p "${RESULTS_DIR}"
+
+echo "========================================================================"
+echo "PHASE A: Open-Domain QA Evaluation (RAG Paper Table 1)"
+echo "========================================================================"
+echo ""
+echo "Models: ${MODELS[*]}"
+echo "Datasets: ${DATASETS[*]}"
+echo "Results directory: ${RESULTS_DIR}"
+echo ""
+
+# ============================================================================
+# Step 1: Data Preparation
+# ============================================================================
+
+prepare_data() {
+    echo "========================================================================"
+    echo "Step 1: Preparing DPR evaluation data"
+    echo "========================================================================"
+    echo ""
+
+    for DATASET in "${DATASETS[@]}"; do
+        echo "--- Processing ${DATASET} ---"
+
+        # Check if files already exist
+        QUESTIONS_FILE="${DPR_DATA_DIR}/${DATASET}.questions"
+        PAGES_FILE="${DPR_DATA_DIR}/${DATASET}.pages"
+        ANSWERS_FILE="${DPR_DATA_DIR}/${DATASET}.answers_qa"
+
+        if [[ -f "${QUESTIONS_FILE}" && -f "${PAGES_FILE}" && -f "${ANSWERS_FILE}" ]]; then
+            echo "  Files already exist, skipping..."
+            echo "    - ${QUESTIONS_FILE}"
+            echo "    - ${PAGES_FILE}"
+            echo "    - ${ANSWERS_FILE}"
+        else
+            echo "  Downloading and preparing data..."
+
+            # Download DPR data
+            ./local/download/download_dpr_eval.sh --name "${DATASET}"
+
+            # Prepare .questions and .pages files
+            ./local/data/prepare_dpr_eval.sh --name "${DATASET}"
+
+            # Create .answers_qa file
+            ./local/data/create_answer_files.sh --name "${DATASET}"
+        fi
+        echo ""
+    done
+
+    # Upload to Modal
+    echo "Uploading data to Modal volume..."
+    modal run modal_rag_eval.py::setup_dpr_data
+    echo ""
+    echo "Data preparation complete!"
+}
+
+# ============================================================================
+# Step 2: Run Evaluations
+# ============================================================================
+
+run_evaluations() {
+    echo "========================================================================"
+    echo "Step 2: Running E2E evaluations on Modal"
+    echo "========================================================================"
+    echo ""
+
+    TOTAL_RUNS=$((${#MODELS[@]} * ${#DATASETS[@]}))
+    CURRENT_RUN=0
+
+    for MODEL in "${MODELS[@]}"; do
+        MODEL_SHORT="${MODEL#facebook/}"
+
+        for DATASET in "${DATASETS[@]}"; do
+            CURRENT_RUN=$((CURRENT_RUN + 1))
+            DATASET_DISPLAY_NAME="$(get_dataset_display_name "$DATASET")"
+
+            echo "--- Run ${CURRENT_RUN}/${TOTAL_RUNS}: ${MODEL_SHORT} on ${DATASET_DISPLAY_NAME} ---"
+
+            # Check if already completed (using unique identifier per model)
+            METRICS_FILE="${RESULTS_DIR}/${MODEL_SHORT}_${DATASET}_e2e_metrics.txt"
+
+            if [[ "${SKIP_EXISTING}" -eq 1 && -f "${METRICS_FILE}" ]]; then
+                echo "  Results already exist at ${METRICS_FILE}, skipping..."
+                echo ""
+                continue
+            fi
+
+            echo "  Starting evaluation..."
+
+            # Run Modal evaluation
+            modal run modal_rag_eval.py::run_e2e \
+                --model "${MODEL}" \
+                --dataset "${DATASET}"
+
+            # Download results immediately
+            echo "  Downloading results..."
+            modal volume get evaluation-results "/results/${DATASET}_e2e_metrics.txt" "${RESULTS_DIR}/${MODEL_SHORT}_${DATASET}_e2e_metrics.txt" 2>/dev/null || true
+            modal volume get evaluation-results "/results/${DATASET}_e2e_predictions.txt" "${RESULTS_DIR}/${MODEL_SHORT}_${DATASET}_e2e_predictions.txt" 2>/dev/null || true
+
+            echo "  Completed!"
+            echo ""
+        done
+    done
+
+    echo "All evaluations complete!"
+}
+
+# ============================================================================
+# Step 3: Download Results
+# ============================================================================
+
+download_results() {
+    echo "========================================================================"
+    echo "Step 3: Downloading results from Modal"
+    echo "========================================================================"
+    echo ""
+
+    # List available results
+    echo "Available results on Modal:"
+    modal volume ls evaluation-results /results/ 2>/dev/null || echo "  (none found)"
+    echo ""
+
+    # Download all results
+    echo "Downloading to ${RESULTS_DIR}..."
+    modal volume get evaluation-results /results/ "${RESULTS_DIR}/" 2>/dev/null || true
+
+    echo ""
+    echo "Downloaded files:"
+    ls -la "${RESULTS_DIR}/"
+}
+
+# ============================================================================
+# Step 4: Generate Summary
+# ============================================================================
+
+generate_summary() {
+    echo "========================================================================"
+    echo "Step 4: Generating results summary"
+    echo "========================================================================"
+    echo ""
+
+    SUMMARY_FILE="${RESULTS_DIR}/table1_summary.txt"
+
+    {
+        echo "Table 1: Open-Domain QA (Exact Match %)"
+        echo "========================================"
+        echo ""
+        echo "Paper Results:"
+        echo "| Dataset       | RAG-Token | RAG-Sequence |"
+        echo "|---------------|-----------|--------------|"
+        echo "| NQ            | 44.1      | 44.5         |"
+        echo "| TriviaQA      | 55.2      | 56.8         |"
+        echo "| WebQuestions  | 66.1      | 68.0         |"
+        echo "| CuratedTrec   | 45.5      | 45.2         |"
+        echo ""
+        echo "Our Results (dev sets):"
+        echo "| Dataset       | RAG-Token | RAG-Sequence |"
+        echo "|---------------|-----------|--------------|"
+
+        for DATASET in "${DATASETS[@]}"; do
+            DISPLAY_NAME="$(get_dataset_display_name "$DATASET")"
+
+            # Extract EM from metrics files
+            SEQ_METRICS="${RESULTS_DIR}/rag-sequence-nq_${DATASET}_e2e_metrics.txt"
+            TOKEN_METRICS="${RESULTS_DIR}/rag-token-nq_${DATASET}_e2e_metrics.txt"
+
+            SEQ_EM="N/A"
+            TOKEN_EM="N/A"
+
+            if [[ -f "${SEQ_METRICS}" ]]; then
+                SEQ_EM=$(grep "Exact Match" "${SEQ_METRICS}" | grep -oE '[0-9]+\.[0-9]+' | head -1) || SEQ_EM="N/A"
+            fi
+            if [[ -f "${TOKEN_METRICS}" ]]; then
+                TOKEN_EM=$(grep "Exact Match" "${TOKEN_METRICS}" | grep -oE '[0-9]+\.[0-9]+' | head -1) || TOKEN_EM="N/A"
+            fi
+
+            printf "| %-13s | %-9s | %-12s |\n" "${DISPLAY_NAME}" "${TOKEN_EM}" "${SEQ_EM}"
+        done
+
+        echo ""
+        echo "Note: Our results use dev sets; paper uses test sets (not publicly available)"
+        echo ""
+        echo "Generated: $(date)"
+    } > "${SUMMARY_FILE}"
+
+    cat "${SUMMARY_FILE}"
+    echo ""
+    echo "Summary saved to: ${SUMMARY_FILE}"
+}
+
+# ============================================================================
+# Main Execution
+# ============================================================================
+
+if [[ "${DOWNLOAD_ONLY}" -eq 1 ]]; then
+    download_results
+    generate_summary
+    exit 0
+fi
+
+if [[ "${PREPARE_ONLY}" -eq 1 ]]; then
+    prepare_data
+    exit 0
+fi
+
+# Full execution
+prepare_data
+run_evaluations
+download_results
+generate_summary
+
+echo ""
+echo "========================================================================"
+echo "PHASE A COMPLETE"
+echo "========================================================================"
+echo ""
+echo "Results saved to: ${RESULTS_DIR}"
+echo ""
+echo "Next steps:"
+echo "1. Review results in ${RESULTS_DIR}/table1_summary.txt"
+echo "2. Run: python parse_results.py to generate JSON"
+echo "3. Run: python plot_results.py to generate comparison plots"

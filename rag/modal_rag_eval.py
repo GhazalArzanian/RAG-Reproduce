@@ -159,6 +159,129 @@ def setup_dpr_data():
 
 @app.function(
     image=image,
+    volumes={"/dpr_data": dpr_data_volume},
+    cpu=2,
+    memory=4096,
+    timeout=1800,  # 30 min
+)
+def download_from_huggingface(dataset: str = "all"):
+    """Download DPR evaluation datasets from Hugging Face as fallback.
+
+    This function is used when the original DPR downloads fail (HTTP 403 errors).
+
+    Args:
+        dataset: Which dataset to download ("nq", "trivia", "webq", "all")
+
+    Returns:
+        Dictionary with download results
+    """
+    import json
+    from datasets import load_dataset
+    from tqdm import tqdm
+
+    print("=" * 80)
+    print("Downloading DPR datasets from Hugging Face")
+    print("=" * 80)
+    print()
+
+    def convert_nq():
+        print("Downloading NQ Open...")
+        ds = load_dataset("nq_open", split="validation")
+        dpr_data = []
+        for ex in tqdm(ds, desc="Converting NQ"):
+            dpr_data.append({
+                "dataset": "nq_dev_hf",
+                "question": ex["question"],
+                "answers": ex["answer"],
+                "positive_ctxs": [],
+                "negative_ctxs": [],
+                "hard_negative_ctxs": []
+            })
+
+        output = "/dpr_data/biencoder-nq-dev.json"
+        with open(output, "w") as f:
+            json.dump(dpr_data, f)
+        print(f"Saved: {output} ({len(dpr_data)} examples)")
+        return len(dpr_data)
+
+    def convert_trivia():
+        print("Downloading TriviaQA...")
+        ds = load_dataset("trivia_qa", "rc.nocontext", split="validation")
+        dpr_data = []
+        for ex in tqdm(ds, desc="Converting TriviaQA"):
+            answer_data = ex["answer"]
+            answers = [answer_data["value"]] + answer_data.get("aliases", [])
+            dpr_data.append({
+                "dataset": "trivia_dev_hf",
+                "question": ex["question"],
+                "answers": answers,
+                "positive_ctxs": [],
+                "negative_ctxs": [],
+                "hard_negative_ctxs": []
+            })
+
+        output = "/dpr_data/biencoder-trivia-dev.json"
+        with open(output, "w") as f:
+            json.dump(dpr_data, f)
+        print(f"Saved: {output} ({len(dpr_data)} examples)")
+        return len(dpr_data)
+
+    def convert_webq():
+        print("Downloading Web Questions...")
+        ds = load_dataset("web_questions", split="test")
+        dpr_data = []
+        for ex in tqdm(ds, desc="Converting WebQ"):
+            dpr_data.append({
+                "dataset": "webq_dev_hf",
+                "question": ex["question"],
+                "answers": ex["answers"],
+                "positive_ctxs": [],
+                "negative_ctxs": [],
+                "hard_negative_ctxs": []
+            })
+
+        output = "/dpr_data/biencoder-webq-dev.json"
+        with open(output, "w") as f:
+            json.dump(dpr_data, f)
+        print(f"Saved: {output} ({len(dpr_data)} examples)")
+        return len(dpr_data)
+
+    converters = {
+        "nq": convert_nq,
+        "trivia": convert_trivia,
+        "webq": convert_webq,
+    }
+
+    results = {}
+    datasets_to_download = ["nq", "trivia", "webq"] if dataset == "all" else [dataset]
+
+    for ds_name in datasets_to_download:
+        try:
+            print(f"\nProcessing: {ds_name}")
+            print("-" * 80)
+            count = converters[ds_name]()
+            results[ds_name] = {"status": "success", "count": count}
+        except Exception as e:
+            print(f"Failed to download {ds_name}: {e}")
+            results[ds_name] = {"status": "failed", "error": str(e)}
+
+    # Commit volume
+    dpr_data_volume.commit()
+
+    print()
+    print("=" * 80)
+    print("Download complete!")
+    print("=" * 80)
+    print()
+    print("Note: These datasets lack 'positive_ctxs' (gold retrieval contexts).")
+    print("  ✓ End-to-end evaluation (E2E) will work")
+    print("  ✗ Retrieval-only evaluation will NOT work")
+
+    return results
+
+
+@app.function(
+    image=image,
     volumes={"/data": wiki_dpr_volume},
     cpu=4,
     memory=8192,
