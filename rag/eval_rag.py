@@ -129,7 +129,7 @@ def evaluate_batch_e2e(args, rag_model, questions):
             max_length=args.max_length,
             early_stopping=False,
             num_return_sequences=1,
-            bad_words_ids=[[0, 0]],  # BART likes to repeat BOS tokens, dont allow it to generate more than one
+            # NOTE: bad_words_ids=[[0, 0]] was removed - it caused 1-token generation bug
         )
         answers = rag_model.retriever.generator_tokenizer.batch_decode(outputs, skip_special_tokens=True)
 
@@ -236,8 +236,19 @@ def get_args():
         type=int,
         help="Number of beams to be used when generating answers",
     )
-    parser.add_argument("--min_length", default=1, type=int, help="Min length of the generated answers")
+    parser.add_argument("--min_length", default=5, type=int, help="Min length of the generated answers")
     parser.add_argument("--max_length", default=50, type=int, help="Max length of the generated answers")
+    parser.add_argument(
+        "--seed",
+        default=42,
+        type=int,
+        help="Random seed for reproducible generation"
+    )
+    parser.add_argument(
+        "--use_fp16",
+        action="store_true",
+        help="Use FP16 precision for inference (saves memory, may affect numerical precision)"
+    )
 
     parser.add_argument(
         "--print_predictions",
@@ -297,6 +308,16 @@ def main(args):
         else:
             model = model_class.from_pretrained(checkpoint, **model_kwargs)
         model.to(args.device)
+
+        # Set seed for reproducible generation
+        torch.manual_seed(args.seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(args.seed)
+
+        # Enable FP16 if requested
+        if args.use_fp16 and torch.cuda.is_available():
+            model = model.half()
+            logger.info("Using FP16 precision for inference")
 
         with open(args.evaluation_set, "r") as eval_file, open(args.predictions_path, "w") as preds_file:
             questions = []

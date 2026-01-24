@@ -77,3 +77,7 @@ credentials.json
 *.tmp
 *.temp
 scratch/
+
+# Diagnostic and experimental scripts
+experiments/debug/
+diagnostic_*.py
