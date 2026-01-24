@@ -9,16 +9,23 @@ This script provides an optimized RAG evaluation system on Modal's cloud platfor
 - Lazy FAISS recovery (auto-builds if missing)
 - FP16 inference support (faster generation)
 - Upload verification (data integrity checks)
+- Subset mode for testing (use --num-files to load partial dataset)
 
 Usage:
     # One-time setup (includes dataset caching)
     modal run modal_rag_eval.py::setup_all
 
-    # Run retrieval evaluation
+    # Run retrieval evaluation (full dataset)
     modal run modal_rag_eval.py::run_retrieval --model facebook/rag-sequence-nq --dataset biencoder-nq-dev --k 1
 
-    # Run E2E evaluation (recommended, with FP16 and batch_size=16)
+    # Run retrieval evaluation (subset for testing)
+    modal run modal_rag_eval.py::run_retrieval --model facebook/rag-sequence-nq --dataset biencoder-nq-dev --k 1 --num-files 10
+
+    # Run E2E evaluation (full dataset, recommended with FP16 and batch_size=16)
     modal run modal_rag_eval.py::run_e2e --model facebook/rag-sequence-nq --dataset biencoder-nq-dev
+
+    # Run E2E evaluation (subset for testing)
+    modal run modal_rag_eval.py::run_e2e --model facebook/rag-sequence-nq --dataset biencoder-nq-dev --num-files 10
 
     # Clean up old results (keep latest 10 per model+dataset)
     modal run modal_rag_eval.py::cleanup_results --keep-latest 10
@@ -27,7 +34,12 @@ Usage:
     modal volume get evaluation-results /results/ ./results/
 
 Performance:
-    Phase A (6 evaluations): ~30-60 min, ~$3-5 (reduced from 120-180 min, $6-9)
+    Full dataset:
+        Phase A (6 evaluations): ~30-60 min, ~$3-5 (reduced from 120-180 min, $6-9)
+    Subset mode (--num-files 10):
+        Retrieval: ~2-3 min, ~$0.10 per run
+        E2E: ~3-5 min, ~$0.20 per run
+        Use for testing before running full Phase A
 """
 
 import os
@@ -481,13 +493,17 @@ def prepare_concatenated_dataset():
     }
 
 
-def load_wiki_dpr_dataset_cached():
+def load_wiki_dpr_dataset_cached(num_files=None):
     """
     Load Wikipedia dataset from cache, with fallback to Arrow files.
     Includes validation to ensure correct dataset size.
 
+    Args:
+        num_files: Optional number of Arrow files to load (default: None = all 161 files).
+                   Use 10 for quick testing (~1.3M passages vs 21M)
+
     Returns:
-        datasets.Dataset: 21M Wikipedia passages with embeddings
+        datasets.Dataset: Wikipedia passages with embeddings (21M full, ~1.3M if num_files=10)
     """
     import datasets
     from pathlib import Path
@@ -497,8 +513,8 @@ def load_wiki_dpr_dataset_cached():
     concatenated_path = cache_dir / "wiki_dpr_concatenated"
     EXPECTED_NUM_PASSAGES = 21015324  # From paper
 
-    # Fast path: load from concatenated cache
-    if concatenated_path.exists():
+    # Fast path: load from concatenated cache (only if loading full dataset)
+    if concatenated_path.exists() and num_files is None:
         print(f"⚡ Loading cached dataset from {concatenated_path}...")
         start = time.time()
         ds = datasets.load_from_disk(str(concatenated_path))
@@ -513,7 +529,11 @@ def load_wiki_dpr_dataset_cached():
             print(f"⚠️  Falling back to Arrow files...")
 
     # Fallback: load from Arrow files (slow)
-    print("⚠️  Cache miss. Loading from Arrow files (12-18 min)...")
+    if num_files is None:
+        print("⚠️  Cache miss. Loading from Arrow files (12-18 min)...")
+    else:
+        print(f"⚡ SUBSET MODE: Loading {num_files} of 161 Arrow files...")
+
     arrow_pattern = "facebook___wiki_dpr/psgs_w100.nq.no_index/0.0.0/*/wiki_dpr-train-*.arrow"
     arrow_files = sorted(cache_dir.glob(arrow_pattern))
 
@@ -528,15 +548,23 @@ def load_wiki_dpr_dataset_cached():
             trust_remote_code=True,
         )
     else:
-        print(f"Found {len(arrow_files)} Arrow files, concatenating...")
+        # Subset support: use only first N files
+        if num_files is not None:
+            arrow_files = arrow_files[:num_files]
+            print(f"Found {len(arrow_files)} Arrow files (subset mode), concatenating...")
+        else:
+            print(f"Found {len(arrow_files)} Arrow files, concatenating...")
+
         start = time.time()
         datasets_list = [datasets.Dataset.from_file(str(f)) for f in arrow_files]
         indexed_dataset = datasets.concatenate_datasets(datasets_list)
         print(f"✓ Concatenated in {time.time() - start:.1f}s")
 
     # Validate final dataset
-    if len(indexed_dataset) != EXPECTED_NUM_PASSAGES:
+    if num_files is None and len(indexed_dataset) != EXPECTED_NUM_PASSAGES:
         print(f"⚠️  Warning: Dataset has {len(indexed_dataset):,} passages (expected {EXPECTED_NUM_PASSAGES:,})")
+    elif num_files is not None:
+        print(f"✓ Subset loaded: {len(indexed_dataset):,} passages from {num_files} files")
 
     return indexed_dataset
 
@@ -1037,12 +1065,18 @@ def evaluate_retrieval(
     n_docs: int = 5,
     batch_size: int = 8,
     max_questions: int = None,
+    num_files: int = None,
 ):
     """
     Run retrieval evaluation (Precision@k).
     Resources: 16GB RAM, 8 CPU cores
-    Runtime: ~15-20 minutes for 6,515 questions
-    Cost: ~$0.50 per run
+    Runtime: ~15-20 minutes for 6,515 questions (full dataset)
+             ~2-3 minutes for subset (num_files=10)
+    Cost: ~$0.50 per run (full), ~$0.10 (subset)
+
+    Args:
+        num_files: Number of Arrow files to load (default: None = all 161 files).
+                   Use 10 for quick testing (~1.3M passages vs 21M).
     """
     import torch
     from transformers import RagSequenceForGeneration, RagRetriever
@@ -1057,26 +1091,37 @@ def evaluate_retrieval(
     print(f"Dataset: {dataset_name}")
     print(f"Precision@{k}")
     print(f"Batch size: {batch_size}")
+    if num_files:
+        print(f"SUBSET MODE: Using {num_files} of 161 Arrow files (~{num_files * 130000:,} passages)")
     print()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}")
     print()
 
-    # Ensure FAISS index exists (auto-build if missing)
-    print("Checking FAISS index...")
-    index_path = ensure_faiss_index_exists(auto_build=True)
-    print(f"✓ FAISS index ready at {index_path}")
-    print()
-
-    # Load wiki_dpr dataset using cached version
+    # Load wiki_dpr dataset using cached version (with optional subset)
     print("Loading wiki_dpr dataset...")
-    indexed_dataset = load_wiki_dpr_dataset_cached()
+    indexed_dataset = load_wiki_dpr_dataset_cached(num_files=num_files)
     print(f"✓ Loaded dataset with {len(indexed_dataset):,} passages")
 
-    # Load FAISS index from file into dataset
-    print("Loading FAISS index into dataset...")
-    indexed_dataset.load_faiss_index("embeddings", file=index_path)
+    # For subset mode, build FAISS index on-the-fly (faster than pre-built)
+    # For full dataset, use pre-built index
+    if num_files is not None:
+        print("Building FAISS index for subset (this will take ~1-2 min)...")
+        start_time = time.time()
+        indexed_dataset.add_faiss_index("embeddings", metric_type=faiss.METRIC_INNER_PRODUCT)
+        elapsed = time.time() - start_time
+        print(f"✓ FAISS index built in {elapsed:.1f}s")
+    else:
+        # Ensure FAISS index exists (auto-build if missing)
+        print("Checking FAISS index...")
+        index_path = ensure_faiss_index_exists(auto_build=True)
+        print(f"✓ FAISS index ready at {index_path}")
+        print()
+        # Load FAISS index from file into dataset
+        print("Loading FAISS index into dataset...")
+        indexed_dataset.load_faiss_index("embeddings", file=index_path)
+
     indexed_dataset.set_format("numpy", columns=["embeddings"], output_all_columns=True)
     print()
 
@@ -1189,12 +1234,18 @@ def evaluate_e2e(
     max_questions: int = None,
     use_fp16: bool = True,  # Enable half-precision inference
     seed: int = 42,  # Random seed for reproducible generation
+    num_files: int = None,
 ):
     """
     Run end-to-end evaluation (retrieval + generation, EM and F1 metrics).
     Resources: L40S GPU (48GB VRAM), 64GB RAM
-    Runtime: ~25-35 minutes for 6,515 questions
-    Cost: ~$1.50 per run
+    Runtime: ~25-35 minutes for 6,515 questions (full dataset)
+             ~3-5 minutes for subset (num_files=10)
+    Cost: ~$1.50 per run (full), ~$0.20 (subset)
+
+    Args:
+        num_files: Number of Arrow files to load (default: None = all 161 files).
+                   Use 10 for quick testing (~1.3M passages vs 21M).
 
     Note: Higher batch size improves throughput but increases memory usage.
     With FP16 inference:
@@ -1216,6 +1267,8 @@ def evaluate_e2e(
     print(f"Metrics: Exact Match (EM), F1 Score")
     print(f"Batch size: {batch_size}")
     print(f"Generation params: num_beams={num_beams}, min_length={min_length}, max_length={max_length}")
+    if num_files:
+        print(f"SUBSET MODE: Using {num_files} of 161 Arrow files (~{num_files * 130000:,} passages)")
     print()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -1227,20 +1280,29 @@ def evaluate_e2e(
         print("Using FP16 inference for faster generation")
     print()
 
-    # Ensure FAISS index exists (auto-build if missing)
-    print("Checking FAISS index...")
-    index_path = ensure_faiss_index_exists(auto_build=True)
-    print(f"✓ FAISS index ready at {index_path}")
-    print()
-
-    # Load wiki_dpr dataset using cached version
+    # Load wiki_dpr dataset using cached version (with optional subset)
     print("Loading wiki_dpr dataset...")
-    indexed_dataset = load_wiki_dpr_dataset_cached()
+    indexed_dataset = load_wiki_dpr_dataset_cached(num_files=num_files)
     print(f"✓ Loaded dataset with {len(indexed_dataset):,} passages")
 
-    # Load FAISS index from file into dataset
-    print("Loading FAISS index into dataset...")
-    indexed_dataset.load_faiss_index("embeddings", file=index_path)
+    # For subset mode, build FAISS index on-the-fly (faster than pre-built)
+    # For full dataset, use pre-built index
+    if num_files is not None:
+        print("Building FAISS index for subset (this will take ~1-2 min)...")
+        start_time = time.time()
+        indexed_dataset.add_faiss_index("embeddings", metric_type=faiss.METRIC_INNER_PRODUCT)
+        elapsed = time.time() - start_time
+        print(f"✓ FAISS index built in {elapsed:.1f}s")
+    else:
+        # Ensure FAISS index exists (auto-build if missing)
+        print("Checking FAISS index...")
+        index_path = ensure_faiss_index_exists(auto_build=True)
+        print(f"✓ FAISS index ready at {index_path}")
+        print()
+        # Load FAISS index from file into dataset
+        print("Loading FAISS index into dataset...")
+        indexed_dataset.load_faiss_index("embeddings", file=index_path)
+
     indexed_dataset.set_format("numpy", columns=["embeddings"], output_all_columns=True)
     print()
 
@@ -1480,8 +1542,15 @@ def run_retrieval(
     n_docs: int = 5,
     batch_size: int = 8,
     max_questions: int = None,
+    num_files: int = None,
 ):
-    """Run retrieval evaluation."""
+    """Run retrieval evaluation.
+
+    Args:
+        num_files: Number of Arrow files to load (default: None = all 161 files).
+                   Use 10 for quick testing (~1.3M passages vs 21M).
+                   Example: --num-files 10
+    """
     result = evaluate_retrieval.remote(
         model_name=model,
         dataset_name=dataset,
@@ -1489,6 +1558,7 @@ def run_retrieval(
         n_docs=n_docs,
         batch_size=batch_size,
         max_questions=max_questions,
+        num_files=num_files,
     )
     print()
     print("Evaluation complete!")
@@ -1505,8 +1575,15 @@ def run_e2e(
     max_questions: int = None,
     use_fp16: bool = True,
     seed: int = 42,
+    num_files: int = None,
 ):
-    """Run end-to-end evaluation (recommended)."""
+    """Run end-to-end evaluation (recommended).
+
+    Args:
+        num_files: Number of Arrow files to load (default: None = all 161 files).
+                   Use 10 for quick testing (~1.3M passages vs 21M).
+                   Example: --num-files 10
+    """
     result = evaluate_e2e.remote(
         model_name=model,
         dataset_name=dataset,
@@ -1515,6 +1592,7 @@ def run_e2e(
         max_questions=max_questions,
         use_fp16=use_fp16,
         seed=seed,
+        num_files=num_files,
     )
     print()
     print("Evaluation complete!")
