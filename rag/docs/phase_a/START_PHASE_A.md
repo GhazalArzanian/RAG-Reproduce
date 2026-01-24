@@ -1,6 +1,6 @@
 # Quick Start: Phase A Execution
 
-This guide shows exactly what to run to execute Phase A and obtain all Table 1 reproduction results.
+This guide shows exactly what to run to execute Phase A and obtain Table 1 reproduction results for NQ/TriviaQA/WebQuestions.
 
 ## Prerequisites Check
 
@@ -17,6 +17,7 @@ modal volume ls hf-model-cache
 
 # If any missing, run:
 modal run modal_rag_eval.py::setup_all
+# This downloads the full wiki_dpr corpus + FAISS index into Modal volumes.
 ```
 
 ## Execution Steps
@@ -33,6 +34,21 @@ pip install matplotlib numpy
 chmod +x run_phase_a.sh parse_results.py plot_results.py
 ```
 
+### Optional: Local Smoke Test (Free)
+
+```bash
+# One-time local data setup (DPR eval + test-100 + dummy wiki_dpr)
+./scripts/setup_local_testing.sh
+
+# Run local smoke evaluation on test-100 datasets
+./run_phase_a.sh --local
+```
+
+Notes:
+- Uses the test-100 datasets from `config/local.yaml`.
+- Dummy wiki_dpr results are for pipeline validation, not quality.
+- Outputs are stored under `results/phase_a_local/` (per-run predictions + Q/A TSVs, plus retrieval outputs).
+
 ### Step 2: Run Phase A
 
 **Option A: Fully automated (recommended)**
@@ -42,10 +58,10 @@ chmod +x run_phase_a.sh parse_results.py plot_results.py
 ```
 
 This single command will:
-1. Download 4 DPR datasets locally
+1. Download 3 DPR datasets locally
 2. Prepare evaluation files (.questions, .pages, .answers_qa)
 3. Upload to Modal volume
-4. Run all 8 evaluations on Modal (~2-2.5 hours, ~$12-15)
+4. Run all 6 evaluations on Modal (~1.5-2 hours, ~$9-12)
 5. Download results
 6. Generate summary table
 
@@ -63,7 +79,7 @@ ls -lh local/data/dpr_data/
 #   biencoder-nq-dev.pages
 #   biencoder-nq-dev.answers_qa
 #   biencoder-trivia-dev.questions
-#   ... (12 files total, 3 per dataset)
+#   ... (9 files total, 3 per dataset)
 
 # 3. Upload to Modal and run evaluations
 modal run modal_rag_eval.py::setup_dpr_data
@@ -77,7 +93,7 @@ modal run modal_rag_eval.py::run_e2e \
     --model facebook/rag-token-nq \
     --dataset biencoder-nq-dev
 
-# Repeat for other datasets: biencoder-trivia-dev, biencoder-webq-dev, biencoder-curated-dev
+# Repeat for other datasets: biencoder-trivia-dev, biencoder-webq-dev
 
 # 5. Download results
 ./run_phase_a.sh --download
@@ -143,7 +159,7 @@ modal volume get evaluation-results /results/ ./results/phase_a/
 ```bash
 # Count completed evaluations
 ls -1 results/phase_a/*_e2e_metrics.txt | wc -l
-# Should be 8 when all complete
+# Should be 6 when all complete
 
 # Check specific results
 grep "Exact Match" results/phase_a/rag-sequence-nq_biencoder-nq-dev_e2e_metrics.txt
@@ -158,27 +174,26 @@ grep "Exact Match" results/phase_a/rag-sequence-nq_biencoder-nq-dev_e2e_metrics.
 | Evaluation 1-2 (NQ) | 30-40 min | ~$3 |
 | Evaluation 3-4 (TriviaQA) | 30-40 min | ~$3 |
 | Evaluation 5-6 (WebQuestions) | 30-40 min | ~$3 |
-| Evaluation 7-8 (CuratedTrec) | 30-40 min | ~$3 |
 | Results parsing | 1 min | $0 |
 | Plot generation | 1 min | $0 |
-| **Total** | **2-2.5 hours** | **~$12-15** |
+| **Total** | **1.5-2 hours** | **~$9-12** |
 
 ## Verification Checklist
 
 After completion, verify:
 
-- [ ] 4 datasets downloaded to `local/data/dpr_data/`
-- [ ] 12 data files created (3 per dataset: .questions, .pages, .answers_qa)
-- [ ] 8 evaluation metrics files in `results/phase_a/`
-- [ ] 8 prediction files in `results/phase_a/`
+- [ ] 3 datasets downloaded to `local/data/dpr_data/`
+- [ ] 9 data files created (3 per dataset: .questions, .pages, .answers_qa)
+- [ ] 6 evaluation metrics files in `results/phase_a/`
+- [ ] 6 prediction files in `results/phase_a/`
 - [ ] `table1_results.json` created and populated
-- [ ] `table1_results.md` shows all 8 results
+- [ ] `table1_results.md` shows all 6 results
 - [ ] 4 plot files generated (.png and .pdf)
 - [ ] All EM scores within reasonable range (40-70%)
 
 **Quick check:**
 ```bash
-# Should output "8"
+# Should output "6"
 ls -1 results/phase_a/*_e2e_metrics.txt 2>/dev/null | wc -l
 
 # Should show table with values
@@ -222,7 +237,7 @@ pip install matplotlib numpy
 modal volume get evaluation-results /results/ ./results/phase_a/
 ```
 
-### Partial results (fewer than 8 evaluations)
+### Partial results (fewer than 6 evaluations)
 
 **Solution:**
 ```bash
@@ -257,7 +272,7 @@ modal run modal_rag_eval.py::run_e2e \
 
 ```bash
 # Run one at a time with confirmation between each
-for dataset in biencoder-nq-dev biencoder-trivia-dev biencoder-webq-dev biencoder-curated-dev; do
+for dataset in biencoder-nq-dev biencoder-trivia-dev biencoder-webq-dev; do
     for model in facebook/rag-sequence-nq facebook/rag-token-nq; do
         echo "Running: $model on $dataset"
         modal run modal_rag_eval.py::run_e2e --model "$model" --dataset "$dataset"
@@ -286,9 +301,6 @@ rag/
 │   ├── biencoder-webq-dev.questions
 │   ├── biencoder-webq-dev.pages
 │   ├── biencoder-webq-dev.answers_qa
-│   ├── biencoder-curated-dev.questions
-│   ├── biencoder-curated-dev.pages
-│   └── biencoder-curated-dev.answers_qa
 │
 └── results/phase_a/
     ├── rag-sequence-nq_biencoder-nq-dev_e2e_metrics.txt
@@ -297,16 +309,12 @@ rag/
     ├── rag-sequence-nq_biencoder-trivia-dev_e2e_predictions.txt
     ├── rag-sequence-nq_biencoder-webq-dev_e2e_metrics.txt
     ├── rag-sequence-nq_biencoder-webq-dev_e2e_predictions.txt
-    ├── rag-sequence-nq_biencoder-curated-dev_e2e_metrics.txt
-    ├── rag-sequence-nq_biencoder-curated-dev_e2e_predictions.txt
     ├── rag-token-nq_biencoder-nq-dev_e2e_metrics.txt
     ├── rag-token-nq_biencoder-nq-dev_e2e_predictions.txt
     ├── rag-token-nq_biencoder-trivia-dev_e2e_metrics.txt
     ├── rag-token-nq_biencoder-trivia-dev_e2e_predictions.txt
     ├── rag-token-nq_biencoder-webq-dev_e2e_metrics.txt
     ├── rag-token-nq_biencoder-webq-dev_e2e_predictions.txt
-    ├── rag-token-nq_biencoder-curated-dev_e2e_metrics.txt
-    ├── rag-token-nq_biencoder-curated-dev_e2e_predictions.txt
     ├── table1_summary.txt
     ├── table1_results.json
     ├── table1_results.md
@@ -316,7 +324,7 @@ rag/
     └── summary_grid.png
 ```
 
-**Total:** 35 files (12 data + 16 results + 7 analysis)
+**Total:** 28 files (9 data + 12 results + 7 analysis)
 
 ## Next Steps
 

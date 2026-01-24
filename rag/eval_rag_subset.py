@@ -17,7 +17,8 @@ import faiss
 from pathlib import Path
 
 # Configuration
-NUM_ARROW_FILES = 10  # Use only 10 of 161 files (~1.3M passages instead of 21M)
+DEFAULT_NUM_ARROW_FILES = 10  # Use only 10 of 161 files (~1.3M passages instead of 21M)
+NUM_ARROW_FILES = int(os.environ.get("WIKI_DPR_NUM_FILES", DEFAULT_NUM_ARROW_FILES))
 
 
 def load_subset_dataset(cache_dir, num_files=NUM_ARROW_FILES):
@@ -27,24 +28,39 @@ def load_subset_dataset(cache_dir, num_files=NUM_ARROW_FILES):
     cache_path = Path(cache_dir)
 
     # Search for wiki_dpr directory
-    wiki_dpr_dirs = list(cache_path.glob("wiki_dpr/psgs_w100.nq.exact-*/0.0.0/*"))
+    patterns = [
+        "wiki_dpr/*psgs_w100.nq.exact-*/0.0.0/*",
+        "wiki_dpr/*psgs_w100.nq.compressed-*/0.0.0/*",
+        "wiki_dpr/*psgs_w100.nq.no_index-*/0.0.0/*",
+    ]
+    wiki_dpr_dirs = []
+    for pattern in patterns:
+        wiki_dpr_dirs.extend(cache_path.glob(pattern))
+    wiki_dpr_dirs = sorted(set(wiki_dpr_dirs))
 
     if not wiki_dpr_dirs:
         raise FileNotFoundError(
             f"wiki_dpr dataset not found in {cache_dir}. "
-            f"Please download it first using HuggingFace datasets library."
+            f"Set HF_DATASETS_CACHE or run ./local/download/download_wiki_dpr.sh."
         )
 
     # Use the first (should be only) match
     arrow_dir = wiki_dpr_dirs[0]
     logger.info(f"Found wiki_dpr dataset at: {arrow_dir}")
 
-    arrow_files = sorted(arrow_dir.glob("wiki_dpr-train-*.arrow"))[:num_files]
+    all_arrow_files = sorted(arrow_dir.glob("wiki_dpr-train-*.arrow"))
+    if all_arrow_files:
+        arrow_files = all_arrow_files[:num_files]
+        total_files = len(all_arrow_files)
+    else:
+        dummy_file = arrow_dir / "wiki_dpr-train.arrow"
+        if dummy_file.exists():
+            arrow_files = [dummy_file]
+            total_files = 1
+        else:
+            raise FileNotFoundError(f"No Arrow files found in {arrow_dir}")
 
-    if not arrow_files:
-        raise FileNotFoundError(f"No Arrow files found in {arrow_dir}")
-
-    logger.info(f"Loading subset: {len(arrow_files)}/{len(list(arrow_dir.glob('wiki_dpr-train-*.arrow')))} files")
+    logger.info(f"Loading subset: {len(arrow_files)}/{total_files} files")
 
     # Load files with memory mapping
     datasets_list = []
@@ -73,6 +89,17 @@ def main_with_subset(args):
         BartForConditionalGeneration,
     )
 
+    def predictions_exist_and_nonempty(path):
+        if not os.path.exists(path):
+            return False
+        if os.path.getsize(path) == 0:
+            return False
+        with open(path, "r") as preds_file:
+            for line in preds_file:
+                if line.strip():
+                    return True
+        return False
+
     model_kwargs = {}
     if args.model_type is None:
         args.model_type = infer_model_type(args.model_name_or_path)
@@ -99,10 +126,12 @@ def main_with_subset(args):
     evaluate_batch_fn = evaluate_batch_e2e if args.eval_mode == "e2e" else evaluate_batch_retrieval
 
     for checkpoint in checkpoints:
-        if os.path.exists(args.predictions_path) and (not args.recalculate):
+        if predictions_exist_and_nonempty(args.predictions_path) and (not args.recalculate):
             logger.info("Calculating metrics based on an existing predictions file: {}".format(args.predictions_path))
             score_fn(args, args.predictions_path, args.gold_data_path)
             continue
+        if os.path.exists(args.predictions_path) and (not args.recalculate):
+            logger.info("Existing predictions file is empty; regenerating: {}".format(args.predictions_path))
 
         logger.info("***** Running evaluation for {} *****".format(checkpoint))
         logger.info("  Eval mode = %s", args.eval_mode)

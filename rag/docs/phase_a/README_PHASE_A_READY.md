@@ -49,11 +49,11 @@ After execution completes (~2-2.5 hours, ~$12-15):
 - **summary_grid.png** - Comprehensive 2×2 grid
 
 ### Raw Results
-- 8 metrics files (*_e2e_metrics.txt)
-- 8 prediction files (*_e2e_predictions.txt)
-- 12 data files (.questions, .pages, .answers_qa)
+- 6 metrics files (*_e2e_metrics.txt)
+- 6 prediction files (*_e2e_predictions.txt)
+- 9 data files (.questions, .pages, .answers_qa)
 
-**Total:** 35 files
+**Total:** 28 files
 
 ## Files Prepared
 
@@ -101,18 +101,16 @@ After execution completes (~2-2.5 hours, ~$12-15):
 1. Execute Phase A
    └─> ./EXECUTE_PHASE_A.sh
        ├─> Pre-flight checks (Python, Modal, packages)
-       ├─> Download DPR datasets (4 datasets, local)
+       ├─> Download DPR datasets (3 datasets, local)
        ├─> Prepare evaluation files (.questions, .pages, .answers_qa)
        ├─> Upload to Modal volume
-       ├─> Run 8 evaluations (4 datasets × 2 models)
+       ├─> Run 6 evaluations (3 datasets × 2 models)
        │   ├─> NQ + RAG-Sequence (~15-20 min, ~$1.50)
        │   ├─> NQ + RAG-Token (~15-20 min, ~$1.50)
        │   ├─> TriviaQA + RAG-Sequence (~15-20 min, ~$1.50)
        │   ├─> TriviaQA + RAG-Token (~15-20 min, ~$1.50)
        │   ├─> WebQuestions + RAG-Sequence (~15-20 min, ~$1.50)
-       │   ├─> WebQuestions + RAG-Token (~15-20 min, ~$1.50)
-       │   ├─> CuratedTrec + RAG-Sequence (~15-20 min, ~$1.50)
-       │   └─> CuratedTrec + RAG-Token (~15-20 min, ~$1.50)
+       │   └─> WebQuestions + RAG-Token (~15-20 min, ~$1.50)
        ├─> Download results from Modal
        └─> Generate summary table
 
@@ -141,10 +139,10 @@ After execution completes (~2-2.5 hours, ~$12-15):
 |-------|----------|------|
 | Data preparation | 10 min | $0 |
 | Data upload | 1 min | ~$0.10 |
-| Evaluations (8 runs) | 2-2.5 hours | ~$12-15 |
+| Evaluations (6 runs) | 1.5-2 hours | ~$9-12 |
 | Results parsing | 1 min | $0 |
 | Plot generation | 1 min | $0 |
-| **Total** | **~2.5 hours** | **~$12-15** |
+| **Total** | **~2 hours** | **~$9-12** |
 
 ## Verification Before Execution
 
@@ -208,6 +206,8 @@ modal volume get evaluation-results /results/ ./results/phase_a/
 | WebQuestions | 66.1% | 68.0% |
 | CuratedTrec | 45.5% | 45.2% |
 
+Note: CuratedTrec is not run by default in `run_phase_a.sh`; the row is included for paper completeness.
+
 ### Our Results (Dev Sets)
 
 Expected delta: **±2-5 percentage points** due to:
@@ -219,7 +219,7 @@ Expected delta: **±2-5 percentage points** due to:
 
 ✅ **Good reproduction:**
 - Deltas within ±5 percentage points
-- Relative ordering preserved (TriviaQA > WebQuestions > NQ > CuratedTrec)
+- Relative ordering preserved (TriviaQA > WebQuestions > NQ)
 - RAG-Sequence ≈ RAG-Token (similar performance)
 
 ⚠️ **Investigate if:**
@@ -232,7 +232,7 @@ Expected delta: **±2-5 percentage points** due to:
 ### 1. Verify Success
 
 ```bash
-# Should output "8"
+# Should output "6"
 ls -1 results/phase_a/*_e2e_metrics.txt | wc -l
 
 # Should show all datasets
@@ -286,7 +286,7 @@ git commit -m "Add Phase A reproduction results"
 | Permission denied | `chmod +x EXECUTE_PHASE_A.sh run_phase_a.sh *.py` |
 | Out of Modal credits | Check: `modal profile current` |
 | Evaluation timeout | Normal for first run (downloads models) |
-| Fewer than 8 results | Re-run: `./run_phase_a.sh --force` |
+| Fewer than 6 results | Re-run: `./run_phase_a.sh --force` |
 
 ## Next Steps After Phase A
 
@@ -325,9 +325,9 @@ git commit -m "Add Phase A reproduction results"
 **What happens:**
 - ✅ Pre-flight checks
 - ✅ Data preparation
-- ✅ 8 Modal evaluations (~2 hours, ~$12-15)
+- ✅ 6 Modal evaluations (~1.5-2 hours, ~$9-12)
 - ✅ Results parsing and visualization
-- ✅ Complete Table 1 reproduction
+- ✅ Table 1 reproduction (NQ/TriviaQA/WebQuestions)
 
 **Outcome:**
 - Table 1 comparison (markdown + JSON)

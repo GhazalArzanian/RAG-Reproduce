@@ -57,6 +57,11 @@ def get_scores(args, preds_path, gold_data_path):
         em += metric_max_over_ground_truths(exact_match_score, prediction, ground_truths)
         f1 += metric_max_over_ground_truths(f1_score, prediction, ground_truths)
 
+    if total == 0:
+        raise ValueError(
+            "No predictions found to score. Delete the predictions file or rerun with --recalculate."
+        )
+
     em = 100.0 * em / total
     f1 = 100.0 * f1 / total
 
@@ -75,6 +80,11 @@ def get_precision_at_k(args, preds_path, gold_data_path):
         ref_provenance = set(reference.split("\t"))
         total += 1
         em += len(hypo_provenance & ref_provenance) / k
+
+    if total == 0:
+        raise ValueError(
+            "No predictions found to score. Delete the predictions file or rerun with --recalculate."
+        )
 
     em = 100.0 * em / total
     logger.info(f"Precision@{k}: {em: .2f}")

@@ -16,6 +16,7 @@
 #   ./run_phase_a.sh              # Run all evaluations
 #   ./run_phase_a.sh --prepare    # Prepare data only (no Modal runs)
 #   ./run_phase_a.sh --download   # Download results only
+#   ./run_phase_a.sh --local      # Run local smoke evaluation on test-100 sets
 #
 # Budget: ~$12-15 for all 8 evaluations
 
@@ -50,6 +51,7 @@ get_dataset_display_name() {
 # Parse arguments
 PREPARE_ONLY=0
 DOWNLOAD_ONLY=0
+LOCAL_ONLY=0
 SKIP_EXISTING=1
 
 while [[ $# -gt 0 ]]; do
@@ -60,6 +62,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --download)
             DOWNLOAD_ONLY=1
+            shift
+            ;;
+        --local)
+            LOCAL_ONLY=1
             shift
             ;;
         --force)
@@ -74,6 +80,7 @@ while [[ $# -gt 0 ]]; do
             echo "Options:"
             echo "  --prepare    Prepare data only (no Modal runs)"
             echo "  --download   Download results only"
+            echo "  --local      Run local smoke evaluation on test-100 sets"
             echo "  --force      Re-run even if results exist"
             echo "  --help       Show this help message"
             exit 0
@@ -194,6 +201,80 @@ run_evaluations() {
 }
 
 # ============================================================================
+# Step 2b: Local Smoke Evaluations
+# ============================================================================
+
+run_local_evaluations() {
+    LOCAL_RESULTS_DIR="${SCRIPT_DIR}/results/phase_a_local"
+    mkdir -p "${LOCAL_RESULTS_DIR}"
+
+    echo "========================================================================"
+    echo "LOCAL PHASE A: Smoke Evaluation (test-100 datasets)"
+    echo "========================================================================"
+    echo ""
+    echo "Models: ${MODELS[*]}"
+    echo "Datasets: ${DATASETS[*]}"
+    echo "Results directory: ${LOCAL_RESULTS_DIR}"
+    echo ""
+    echo "Note: Results will be very low if using the dummy wiki_dpr cache."
+    echo ""
+
+    for MODEL in "${MODELS[@]}"; do
+        MODEL_SHORT="${MODEL#facebook/}"
+
+        for DATASET in "${DATASETS[@]}"; do
+            LOCAL_DATASET="test-100-${DATASET}"
+            DATASET_DISPLAY_NAME="$(get_dataset_display_name "$DATASET")"
+            RUN_LOG="${LOCAL_RESULTS_DIR}/${MODEL_SHORT}_${LOCAL_DATASET}_e2e.log"
+            RUN_LOG_RETRIEVAL="${LOCAL_RESULTS_DIR}/${MODEL_SHORT}_${LOCAL_DATASET}_retrieval.log"
+            LOCAL_PREDICTIONS="${LOCAL_RESULTS_DIR}/${MODEL_SHORT}_${LOCAL_DATASET}_e2e_predictions.txt"
+            LOCAL_QA="${LOCAL_RESULTS_DIR}/${MODEL_SHORT}_${LOCAL_DATASET}_qa.tsv"
+            LOCAL_QA_GOLD="${LOCAL_RESULTS_DIR}/${MODEL_SHORT}_${LOCAL_DATASET}_qa_gold.tsv"
+            LOCAL_RETRIEVAL_PREDICTIONS="${LOCAL_RESULTS_DIR}/${MODEL_SHORT}_${LOCAL_DATASET}_retrieval_predictions.txt"
+            LOCAL_QP="${LOCAL_RESULTS_DIR}/${MODEL_SHORT}_${LOCAL_DATASET}_retrieval_qp.tsv"
+            LOCAL_QP_GOLD="${LOCAL_RESULTS_DIR}/${MODEL_SHORT}_${LOCAL_DATASET}_retrieval_qp_gold.tsv"
+            QUESTIONS_FILE="${SCRIPT_DIR}/local/data/dpr_data/test_subset/${LOCAL_DATASET}.questions"
+            GOLD_FILE="${SCRIPT_DIR}/local/data/dpr_data/test_subset/${LOCAL_DATASET}.answers_qa"
+            GOLD_PAGES_FILE="${SCRIPT_DIR}/local/data/dpr_data/test_subset/${LOCAL_DATASET}.pages"
+
+            echo "--- ${MODEL_SHORT} on ${DATASET_DISPLAY_NAME} (${LOCAL_DATASET}) ---"
+            rm -f predictions_e2e_local.txt
+            python run_eval.py \
+                --env local \
+                --eval-mode e2e \
+                --model "${MODEL}" \
+                --dataset "${LOCAL_DATASET}" | tee "${RUN_LOG}"
+            if [[ -f "predictions_e2e_local.txt" ]]; then
+                cp "predictions_e2e_local.txt" "${LOCAL_PREDICTIONS}"
+                if [[ -f "${QUESTIONS_FILE}" ]]; then
+                    paste -d $'\t' "${QUESTIONS_FILE}" "${LOCAL_PREDICTIONS}" > "${LOCAL_QA}"
+                    if [[ -f "${GOLD_FILE}" ]]; then
+                        paste -d $'\t' "${QUESTIONS_FILE}" "${LOCAL_PREDICTIONS}" <(cut -f2- "${GOLD_FILE}") > "${LOCAL_QA_GOLD}"
+                    fi
+                fi
+            fi
+
+            rm -f predictions_retrieval_local.txt
+            python run_eval.py \
+                --env local \
+                --eval-mode retrieval \
+                --model "${MODEL}" \
+                --dataset "${LOCAL_DATASET}" | tee "${RUN_LOG_RETRIEVAL}"
+            if [[ -f "predictions_retrieval_local.txt" ]]; then
+                cp "predictions_retrieval_local.txt" "${LOCAL_RETRIEVAL_PREDICTIONS}"
+                if [[ -f "${QUESTIONS_FILE}" ]]; then
+                    paste -d $'\t' "${QUESTIONS_FILE}" "${LOCAL_RETRIEVAL_PREDICTIONS}" > "${LOCAL_QP}"
+                    if [[ -f "${GOLD_PAGES_FILE}" ]]; then
+                        paste -d $'\t' "${QUESTIONS_FILE}" "${LOCAL_RETRIEVAL_PREDICTIONS}" "${GOLD_PAGES_FILE}" > "${LOCAL_QP_GOLD}"
+                    fi
+                fi
+            fi
+            echo ""
+        done
+    done
+}
+
+# ============================================================================
 # Step 3: Download Results
 # ============================================================================
 
@@ -283,6 +364,11 @@ generate_summary() {
 if [[ "${DOWNLOAD_ONLY}" -eq 1 ]]; then
     download_results
     generate_summary
+    exit 0
+fi
+
+if [[ "${LOCAL_ONLY}" -eq 1 ]]; then
+    run_local_evaluations
     exit 0
 fi
 

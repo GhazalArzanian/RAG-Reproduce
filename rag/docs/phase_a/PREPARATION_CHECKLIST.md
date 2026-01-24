@@ -11,7 +11,7 @@ All scripts and documentation are prepared. You can now trigger Phase A to obtai
 1. **`run_phase_a.sh`** - Main orchestration script
    - Downloads and prepares DPR datasets
    - Uploads to Modal
-   - Runs all 8 evaluations
+   - Runs all 6 evaluations
    - Downloads results
    - Generates summary
    - Status: ✅ Created, executable
@@ -127,7 +127,7 @@ chmod +x run_phase_a.sh parse_results.py plot_results.py
 
 ```bash
 modal profile current
-# Verify you have at least $15 in credits for Phase A
+# Verify you have at least $12 in credits for Phase A
 ```
 
 ## Ready to Execute: Phase A
@@ -142,15 +142,15 @@ cd /Users/paulhimstedt/Documents/TU_MASTER/deep_learning_for_nlp/RAG-Reproduce/r
 ```
 
 **What this does:**
-1. Downloads 4 DPR datasets (biencoder-{nq,trivia,webq,curated}-dev)
+1. Downloads 3 DPR datasets (biencoder-{nq,trivia,webq}-dev)
 2. Creates .questions, .pages, .answers_qa files
 3. Uploads to Modal volume `dpr-evaluation-data`
-4. Runs 8 evaluations on Modal (4 datasets × 2 models)
+4. Runs 6 evaluations on Modal (3 datasets × 2 models)
 5. Downloads results to `results/phase_a/`
 6. Generates `table1_summary.txt`
 
-**Expected duration:** 2-2.5 hours
-**Expected cost:** ~$12-15
+**Expected duration:** 1.5-2 hours
+**Expected cost:** ~$9-12
 
 ### Then Generate Analysis
 
@@ -174,7 +174,7 @@ open results/phase_a/table1_comparison.png
 
 # Step 2: Verify data files
 ls -lh local/data/dpr_data/
-# Should see 12 files (3 per dataset)
+# Should see 9 files (3 per dataset)
 
 # Step 3: Upload and run evaluations
 # (Optionally in separate terminal/tmux session)
@@ -214,7 +214,7 @@ cat test_results/biencoder-nq-dev_e2e_metrics.txt
 After successful Phase A execution, you should have:
 
 ### Data Files (local/data/dpr_data/)
-- 4 datasets × 3 files = 12 files
+- 3 datasets × 3 files = 9 files
 - Total size: ~50-100MB
 
 ### Result Files (results/phase_a/)

@@ -18,6 +18,7 @@ Usage:
 """
 
 import argparse
+import os
 import sys
 import subprocess
 from pathlib import Path
@@ -71,10 +72,20 @@ def validate_environment(env, config):
             print("Run: ./local/download/download_wiki_dpr.sh --index_name exact")
             return False
 
-        # Check if cache has data
-        if not any(cache_dir.glob("*.arrow")):
+        # Check if cache has data (look in subdirectories too)
+        has_data = (
+            any(cache_dir.glob("*.arrow")) or
+            any(cache_dir.glob("*/*.arrow")) or
+            any(cache_dir.glob("wiki_dpr*"))
+        )
+
+        if not has_data:
             print(f"❌ Dataset cache is empty: {cache_dir}")
             print("Run: ./local/download/download_wiki_dpr.sh --index_name exact")
+            print("\nNote: This is a one-time setup.")
+            print("  - Subset (recommended for local): ~4-6GB, 10-20 minutes")
+            print("  - Full dataset (Modal uses this): ~70GB, 1-2 hours")
+            print("  - FAISS index: +6GB, 5-10 minutes")
             return False
 
         print(f"✓ Dataset cache found: {cache_dir}")
@@ -101,19 +112,37 @@ def validate_environment(env, config):
     return True
 
 
+def get_dataset_paths(dataset_name, config, eval_mode):
+    """Resolve dataset file paths from config or default locations."""
+    # Check if custom dataset defined in config
+    if 'datasets' in config and dataset_name in config['datasets']:
+        dataset_config = config['datasets'][dataset_name]
+        evaluation_set = Path(dataset_config['questions_file'])
+        if eval_mode == "retrieval":
+            gold_data_path = Path(dataset_config['gold_pages_file'])
+        else:  # e2e
+            gold_data_path = Path(dataset_config['gold_answers_file'])
+        return evaluation_set, gold_data_path
+
+    # Default DPR dataset paths
+    dpr_data_dir = Path("local/data/dpr_data")
+    evaluation_set = dpr_data_dir / f"{dataset_name}.questions"
+
+    if eval_mode == "retrieval":
+        gold_data_path = dpr_data_dir / f"{dataset_name}.pages"
+    else:  # e2e
+        gold_data_path = dpr_data_dir / f"{dataset_name}.answers_qa"
+
+    return evaluation_set, gold_data_path
+
+
 def build_local_command(eval_mode, model, dataset, config):
     """Build command for local evaluation."""
     # Use eval_rag_subset.py for local (has subset dataset support)
     script = "eval_rag_subset.py"
 
-    # Prepare DPR data path
-    dpr_data_dir = Path("local/data/dpr_data")
-    evaluation_set = dpr_data_dir / f"{dataset}.questions"
-
-    if eval_mode == "retrieval":
-        gold_data_path = dpr_data_dir / f"{dataset}.pages"
-    else:  # e2e
-        gold_data_path = dpr_data_dir / f"{dataset}.answers_qa"
+    # Get dataset paths (supports custom datasets from config)
+    evaluation_set, gold_data_path = get_dataset_paths(dataset, config, eval_mode)
 
     # Load parameters from config
     batch_size = config['evaluation'][eval_mode]['batch_size']
@@ -187,6 +216,25 @@ def build_modal_command(eval_mode, model, dataset, config):
     return cmd
 
 
+def confirm_modal_execution(cost_estimate):
+    """Require explicit confirmation before spending Modal credits."""
+    import sys
+
+    # Non-interactive mode (CI/scripts), proceed without confirmation
+    if not sys.stdin.isatty():
+        return True
+
+    print("\n" + "="*70)
+    print("⚠️  MODAL EXECUTION WARNING")
+    print("="*70)
+    print(f"  This will cost approximately {cost_estimate} in Modal credits")
+    print("  Local testing is FREE. Have you tested locally first?")
+    print("="*70)
+
+    response = input("\nType 'yes' to proceed with Modal execution: ")
+    return response.lower() in ['yes', 'y']
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Unified RAG evaluation entry point",
@@ -240,11 +288,14 @@ Examples:
     print(f"Loading configuration for {args.env} environment...")
     config = load_config(args.env)
 
-    # Validate environment
-    print(f"\nValidating {args.env} environment setup...")
-    if not validate_environment(args.env, config):
-        print("\n❌ Environment validation failed!")
-        sys.exit(1)
+    # Validate environment (skip for dry-run)
+    if not args.dry_run:
+        print(f"\nValidating {args.env} environment setup...")
+        if not validate_environment(args.env, config):
+            print("\n❌ Environment validation failed!")
+            sys.exit(1)
+    else:
+        print("\n⚠️  Skipping environment validation (dry-run mode)")
 
     # Show cost estimate
     cost = estimate_cost(args.env, args.eval_mode, config)
@@ -279,10 +330,30 @@ Examples:
         print()
         return 0
 
+    # Confirm Modal execution (costs money!)
+    if args.env == "modal":
+        if not confirm_modal_execution(cost):
+            print("\n⚠️  Modal execution cancelled by user")
+            return 0
+
     # Execute
     print(f"▶️  Starting {args.eval_mode} evaluation...\n")
+    exec_env = None
+    if args.env == "local":
+        exec_env = os.environ.copy()
+        exec_env.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+        exec_env.setdefault("OMP_NUM_THREADS", "1")
+        exec_env.setdefault("MKL_NUM_THREADS", "1")
+        dataset_cfg = config.get("dataset", {})
+        cache_dir = dataset_cfg.get("cache_dir")
+        if cache_dir:
+            exec_env["HF_DATASETS_CACHE"] = str(Path(cache_dir).resolve())
+        num_files = dataset_cfg.get("wiki_dpr_num_files")
+        if num_files is not None:
+            exec_env["WIKI_DPR_NUM_FILES"] = str(num_files)
+
     try:
-        result = subprocess.run(cmd, check=True)
+        result = subprocess.run(cmd, check=True, env=exec_env)
         print("\n✅ Evaluation completed successfully!")
         return result.returncode
     except subprocess.CalledProcessError as e:

@@ -85,9 +85,9 @@ echo ""
 # 4. Verify generation parameter fixes
 echo "4. Verifying generation parameter fixes..."
 
-# Check eval_rag.py
-if grep -q "bad_words_ids" eval_rag.py; then
-    echo -e "${RED}❌ bad_words_ids still present in eval_rag.py${NC}"
+# Check eval_rag.py (ignore comment lines)
+if grep "bad_words_ids" eval_rag.py | grep -v "#" | grep -q .; then
+    echo -e "${RED}❌ bad_words_ids still in active code in eval_rag.py${NC}"
     FAILURES=$((FAILURES + 1))
 else
     echo -e "${GREEN}✓ bad_words_ids removed from eval_rag.py${NC}"
@@ -156,12 +156,19 @@ echo ""
 
 # 7. Test dry-run execution
 echo "7. Testing dry-run execution..."
-if python run_eval.py --env local --eval-mode retrieval --dry-run > /dev/null 2>&1; then
-    echo -e "${GREEN}✓ Local dry-run successful${NC}"
+
+# Check if dataset cache exists and has files
+if [ -d "local/datasets_cache" ] && [ "$(ls -A local/datasets_cache 2>/dev/null)" ]; then
+    if python run_eval.py --env local --eval-mode retrieval --dry-run > /dev/null 2>&1; then
+        echo -e "${GREEN}✓ Local dry-run successful${NC}"
+    else
+        echo -e "${RED}❌ Local dry-run failed${NC}"
+        echo "   Try: python run_eval.py --env local --eval-mode retrieval --dry-run"
+        FAILURES=$((FAILURES + 1))
+    fi
 else
-    echo -e "${RED}❌ Local dry-run failed${NC}"
-    echo "   Try: python run_eval.py --env local --eval-mode retrieval --dry-run"
-    FAILURES=$((FAILURES + 1))
+    echo -e "${YELLOW}⚠️  Dataset cache empty - skipping local dry-run${NC}"
+    echo "   One-time setup: ./local/download/download_wiki_dpr.sh --index_name exact"
 fi
 
 # Only test Modal if it's installed

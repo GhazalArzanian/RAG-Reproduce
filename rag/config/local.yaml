@@ -42,3 +42,30 @@ notes: |
   - Generation quality should be similar to Modal
   - Use this for quick iteration before expensive Modal runs
   - Typical runtime: 5-10 min retrieval, 15-20 min E2E
+
+# Test-100 datasets for rapid local iteration (100 questions each)
+# Use these for quick testing before running full evaluation
+datasets:
+  test-100-biencoder-nq-dev:
+    questions_file: "local/data/dpr_data/test_subset/test-100-biencoder-nq-dev.questions"
+    gold_pages_file: "local/data/dpr_data/test_subset/test-100-biencoder-nq-dev.pages"
+    gold_answers_file: "local/data/dpr_data/test_subset/test-100-biencoder-nq-dev.answers_qa"
+    expected_results:
+      retrieval_p1: 20  # Lower than full due to subset corpus
+      e2e_em: 25  # Baseline for quick testing
+
+  test-100-biencoder-trivia-dev:
+    questions_file: "local/data/dpr_data/test_subset/test-100-biencoder-trivia-dev.questions"
+    gold_pages_file: "local/data/dpr_data/test_subset/test-100-biencoder-trivia-dev.pages"
+    gold_answers_file: "local/data/dpr_data/test_subset/test-100-biencoder-trivia-dev.answers_qa"
+    expected_results:
+      retrieval_p1: 20
+      e2e_em: 25
+
+  test-100-biencoder-webq-dev:
+    questions_file: "local/data/dpr_data/test_subset/test-100-biencoder-webq-dev.questions"
+    gold_pages_file: "local/data/dpr_data/test_subset/test-100-biencoder-webq-dev.pages"
+    gold_answers_file: "local/data/dpr_data/test_subset/test-100-biencoder-webq-dev.answers_qa"
+    expected_results:
+      retrieval_p1: 20
+      e2e_em: 25

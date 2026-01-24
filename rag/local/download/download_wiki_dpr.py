@@ -2,6 +2,7 @@
 import argparse
 import os
 import sys
+from pathlib import Path
 
 from datasets import load_dataset
 
@@ -34,6 +35,11 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Optional dataset revision (commit hash or tag).",
     )
+    parser.add_argument(
+        "--cache_dir",
+        default=None,
+        help="HF datasets cache directory (default: local/datasets_cache).",
+    )
     return parser.parse_args()
 
 
@@ -46,6 +52,10 @@ def load_with_optional_trust(*args, **kwargs):
 
 def main() -> int:
     args = parse_args()
+    default_cache_dir = os.environ.get("HF_DATASETS_CACHE")
+    if args.cache_dir is None:
+        args.cache_dir = default_cache_dir or str(Path(__file__).resolve().parents[1] / "datasets_cache")
+    os.environ["HF_DATASETS_CACHE"] = args.cache_dir
     print(
         "Downloading wiki_dpr. This is large and can take a long time (tens of GB).",
         file=sys.stderr,
@@ -58,6 +68,7 @@ def main() -> int:
         index_name=args.index_name,
         split=args.split,
         dummy=args.use_dummy_dataset,
+        cache_dir=args.cache_dir,
         revision=args.revision,
     )
     print(dataset)
