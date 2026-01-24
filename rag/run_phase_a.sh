@@ -13,12 +13,15 @@
 # 2. DPR evaluation data prepared for all datasets
 #
 # Usage:
-#   ./run_phase_a.sh              # Run all evaluations
-#   ./run_phase_a.sh --prepare    # Prepare data only (no Modal runs)
-#   ./run_phase_a.sh --download   # Download results only
-#   ./run_phase_a.sh --local      # Run local smoke evaluation on test-100 sets
+#   ./run_phase_a.sh                    # Run all evaluations (full dataset)
+#   ./run_phase_a.sh --num-files 10     # Run with subset for testing
+#   ./run_phase_a.sh --prepare          # Prepare data only (no Modal runs)
+#   ./run_phase_a.sh --download         # Download results only
+#   ./run_phase_a.sh --local            # Run local smoke evaluation on test-100 sets
 #
-# Budget: ~$12-15 for all 8 evaluations
+# Budget:
+#   Full dataset: ~$12-15 for all 8 evaluations (6 with 3 datasets)
+#   Subset (--num-files 10): ~$1-2 for all evaluations
 
 set -euo pipefail
 
@@ -53,6 +56,7 @@ PREPARE_ONLY=0
 DOWNLOAD_ONLY=0
 LOCAL_ONLY=0
 SKIP_EXISTING=1
+NUM_FILES=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -72,17 +76,22 @@ while [[ $# -gt 0 ]]; do
             SKIP_EXISTING=0
             shift
             ;;
+        --num-files)
+            NUM_FILES="$2"
+            shift 2
+            ;;
         --help|-h)
             echo "Phase A: Open-Domain QA Evaluation"
             echo ""
             echo "Usage: $0 [options]"
             echo ""
             echo "Options:"
-            echo "  --prepare    Prepare data only (no Modal runs)"
-            echo "  --download   Download results only"
-            echo "  --local      Run local smoke evaluation on test-100 sets"
-            echo "  --force      Re-run even if results exist"
-            echo "  --help       Show this help message"
+            echo "  --prepare      Prepare data only (no Modal runs)"
+            echo "  --download     Download results only"
+            echo "  --local        Run local smoke evaluation on test-100 sets"
+            echo "  --force        Re-run even if results exist"
+            echo "  --num-files N  Use subset of N Arrow files for testing (e.g., 10)"
+            echo "  --help         Show this help message"
             exit 0
             ;;
         *)
@@ -102,6 +111,9 @@ echo ""
 echo "Models: ${MODELS[*]}"
 echo "Datasets: ${DATASETS[*]}"
 echo "Results directory: ${RESULTS_DIR}"
+if [[ -n "${NUM_FILES}" ]]; then
+    echo "SUBSET MODE: Using ${NUM_FILES} of 161 Arrow files (~$((NUM_FILES * 130000)) passages)"
+fi
 echo ""
 
 # ============================================================================
@@ -155,7 +167,11 @@ prepare_data() {
 
 run_evaluations() {
     echo "========================================================================"
-    echo "Step 2: Running E2E evaluations on Modal"
+    if [[ -n "${NUM_FILES}" ]]; then
+        echo "Step 2: Running E2E evaluations on Modal (SUBSET MODE: ${NUM_FILES} files)"
+    else
+        echo "Step 2: Running E2E evaluations on Modal (FULL DATASET)"
+    fi
     echo "========================================================================"
     echo ""
 
@@ -182,10 +198,17 @@ run_evaluations() {
 
             echo "  Starting evaluation..."
 
-            # Run Modal evaluation
-            modal run modal_rag_eval.py::run_e2e \
-                --model "${MODEL}" \
-                --dataset "${DATASET}"
+            # Run Modal evaluation (with optional subset mode)
+            if [[ -n "${NUM_FILES}" ]]; then
+                modal run modal_rag_eval.py::run_e2e \
+                    --model "${MODEL}" \
+                    --dataset "${DATASET}" \
+                    --num-files "${NUM_FILES}"
+            else
+                modal run modal_rag_eval.py::run_e2e \
+                    --model "${MODEL}" \
+                    --dataset "${DATASET}"
+            fi
 
             # Download results immediately
             echo "  Downloading results..."
