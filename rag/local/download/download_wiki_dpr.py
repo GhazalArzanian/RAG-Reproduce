@@ -21,9 +21,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--split", default="train")
     parser.add_argument(
         "--index_name",
-        default="exact",
+        default="compressed",  # Changed to compressed (matches RAG paper & transformers default)
         choices=["exact", "compressed"],
-        help="Index type to download.",
+        help="Index type to download. 'compressed' (default) matches RAG paper methodology.",
     )
     parser.add_argument(
         "--use_dummy_dataset",

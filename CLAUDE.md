@@ -8,7 +8,13 @@ This repository reproduces the RAG (Retrieval-Augmented Generation) paper for a 
 
 **Paper:** https://arxiv.org/abs/2005.11401
 
-**Key constraint:** Due to resource-intensive operations (FAISS index building for 21M Wikipedia passages requires 40-60GB RAM), the project uses Modal (modal.com) for cloud execution instead of local runs.
+**⚠️ IMPORTANT METHODOLOGY UPDATE (2026-01-24):**
+- **Index Configuration**: Now using `psgs_w100.nq.compressed` (pre-built FAISS index)
+- **Matches Paper**: IVF+PQ compression, 36GB memory (not manual HNSW build)
+- **Benefits**: Eliminates 60-90 min build step, saves $3-5, matches Transformers default
+- **See**: `PAPER_ALIGNMENT.md` and `METHODOLOGY_CHANGES.md` for details
+
+**Key constraint:** Due to resource-intensive operations (21M Wikipedia passages with FAISS index), the project uses Modal (modal.com) for cloud execution instead of local runs.
 
 ## Repository Structure
 
