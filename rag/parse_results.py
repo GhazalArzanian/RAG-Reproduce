@@ -41,6 +41,17 @@ def parse_metrics_file(path: Path) -> Dict[str, float]:
         return {"EM": None, "F1": None}
 
 
+def parse_metrics_json(path: Path) -> Dict[str, float]:
+    """Extract EM and F1 from metrics JSON file."""
+    try:
+        data = json.loads(path.read_text())
+        metrics = data.get("metrics", {})
+        return {"EM": metrics.get("exact_match"), "F1": metrics.get("f1")}
+    except Exception as e:
+        print(f"Warning: Failed to parse {path}: {e}")
+        return {"EM": None, "F1": None}
+
+
 def parse_generation_metrics(path: Path) -> Dict[str, float]:
     """Extract BLEU and Rouge from generation metrics file.
 
@@ -100,32 +111,76 @@ def generate_table1_results(results_dir: Path) -> Dict:
         "CuratedTrec": {"RAG-Token": None, "RAG-Sequence": None}
     }
 
-    # Parse all metrics files
-    for metrics_file in results_dir.glob("*_e2e_metrics.txt"):
-        # Parse filename: {model}_{dataset}_e2e_metrics.txt
-        stem = metrics_file.stem.replace("_e2e_metrics", "")
-
-        # Extract model and dataset
-        if stem.startswith("rag-sequence-nq_"):
-            model_name = "RAG-Sequence"
-            dataset = stem.replace("rag-sequence-nq_", "")
-        elif stem.startswith("rag-token-nq_"):
-            model_name = "RAG-Token"
-            dataset = stem.replace("rag-token-nq_", "")
-        else:
-            print(f"Warning: Could not parse filename {metrics_file.name}")
+    # Prefer timestamped run directories with metrics.json
+    latest_runs = {}
+    for run_dir in results_dir.iterdir():
+        if not run_dir.is_dir():
             continue
 
-        if dataset not in dataset_map:
-            print(f"Warning: Unknown dataset {dataset}")
+        parts = run_dir.name.split("_")
+        if len(parts) < 5:
             continue
 
-        display_name = dataset_map[dataset]
-        metrics = parse_metrics_file(metrics_file)
+        timestamp = "_".join(parts[:2])
+        model_short = parts[2]
+        dataset = parts[3]
+        eval_type = parts[4]
 
-        if metrics["EM"] is not None:
-            our_values[display_name][model_name] = metrics["EM"]
-            print(f"Parsed: {model_name} on {display_name} = {metrics['EM']:.1f}% EM")
+        if eval_type != "e2e":
+            continue
+
+        key = (model_short, dataset)
+        if key not in latest_runs or timestamp > latest_runs[key]["timestamp"]:
+            latest_runs[key] = {"timestamp": timestamp, "path": run_dir}
+
+    if latest_runs:
+        for (model_short, dataset), info in latest_runs.items():
+            if model_short not in model_map:
+                print(f"Warning: Unknown model {model_short}")
+                continue
+            if dataset not in dataset_map:
+                print(f"Warning: Unknown dataset {dataset}")
+                continue
+
+            metrics_path = info["path"] / "metrics.json"
+            if not metrics_path.exists():
+                print(f"Warning: Missing metrics.json in {info['path']}")
+                continue
+
+            display_name = dataset_map[dataset]
+            model_name = model_map[model_short]
+            metrics = parse_metrics_json(metrics_path)
+
+            if metrics["EM"] is not None:
+                our_values[display_name][model_name] = metrics["EM"]
+                print(f"Parsed: {model_name} on {display_name} = {metrics['EM']:.1f}% EM")
+    else:
+        # Fallback: parse legacy *_e2e_metrics.txt files
+        for metrics_file in results_dir.glob("*_e2e_metrics.txt"):
+            # Parse filename: {model}_{dataset}_e2e_metrics.txt
+            stem = metrics_file.stem.replace("_e2e_metrics", "")
+
+            # Extract model and dataset
+            if stem.startswith("rag-sequence-nq_"):
+                model_name = "RAG-Sequence"
+                dataset = stem.replace("rag-sequence-nq_", "")
+            elif stem.startswith("rag-token-nq_"):
+                model_name = "RAG-Token"
+                dataset = stem.replace("rag-token-nq_", "")
+            else:
+                print(f"Warning: Could not parse filename {metrics_file.name}")
+                continue
+
+            if dataset not in dataset_map:
+                print(f"Warning: Unknown dataset {dataset}")
+                continue
+
+            display_name = dataset_map[dataset]
+            metrics = parse_metrics_file(metrics_file)
+
+            if metrics["EM"] is not None:
+                our_values[display_name][model_name] = metrics["EM"]
+                print(f"Parsed: {model_name} on {display_name} = {metrics['EM']:.1f}% EM")
 
     return {
         "table": "Table 1: Open-Domain QA",

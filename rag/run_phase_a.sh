@@ -51,6 +51,23 @@ get_dataset_display_name() {
     esac
 }
 
+# Find the latest local run directory for a model/dataset/eval_type
+find_latest_run_dir() {
+    local model_short="$1"
+    local dataset="$2"
+    local pattern="${RESULTS_DIR}/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9]_${model_short}_${dataset}_e2e"
+    local latest
+    latest=$(ls -1d ${pattern} 2>/dev/null | sort | tail -n 1 || true)
+    if [[ -n "${latest}" && -f "${latest}/metrics.json" ]]; then
+        echo "${latest}"
+    fi
+}
+
+get_em_from_metrics() {
+    local metrics_file="$1"
+    python -c 'import json,sys; data=json.load(open(sys.argv[1])); val=data.get("metrics", {}).get("exact_match"); print("N/A" if val is None else f"{val:.1f}")' "${metrics_file}"
+}
+
 # Parse arguments
 PREPARE_ONLY=0
 DOWNLOAD_ONLY=0
@@ -187,11 +204,10 @@ run_evaluations() {
 
             echo "--- Run ${CURRENT_RUN}/${TOTAL_RUNS}: ${MODEL_SHORT} on ${DATASET_DISPLAY_NAME} ---"
 
-            # Check if already completed (using unique identifier per model)
-            METRICS_FILE="${RESULTS_DIR}/${MODEL_SHORT}_${DATASET}_e2e_metrics.txt"
-
-            if [[ "${SKIP_EXISTING}" -eq 1 && -f "${METRICS_FILE}" ]]; then
-                echo "  Results already exist at ${METRICS_FILE}, skipping..."
+            # Check if already completed (using latest local run directory)
+            LATEST_RUN_DIR="$(find_latest_run_dir "${MODEL_SHORT}" "${DATASET}")"
+            if [[ "${SKIP_EXISTING}" -eq 1 && -n "${LATEST_RUN_DIR}" ]]; then
+                echo "  Results already exist at ${LATEST_RUN_DIR}, skipping..."
                 echo ""
                 continue
             fi
@@ -209,11 +225,6 @@ run_evaluations() {
                     --model "${MODEL}" \
                     --dataset "${DATASET}"
             fi
-
-            # Download results immediately
-            echo "  Downloading results..."
-            modal volume get evaluation-results "/results/${DATASET}_e2e_metrics.txt" "${RESULTS_DIR}/${MODEL_SHORT}_${DATASET}_e2e_metrics.txt" 2>/dev/null || true
-            modal volume get evaluation-results "/results/${DATASET}_e2e_predictions.txt" "${RESULTS_DIR}/${MODEL_SHORT}_${DATASET}_e2e_predictions.txt" 2>/dev/null || true
 
             echo "  Completed!"
             echo ""
@@ -309,12 +320,12 @@ download_results() {
 
     # List available results
     echo "Available results on Modal:"
-    modal volume ls evaluation-results /results/ 2>/dev/null || echo "  (none found)"
+    modal volume ls evaluation-results / 2>/dev/null || echo "  (none found)"
     echo ""
 
     # Download all results
     echo "Downloading to ${RESULTS_DIR}..."
-    modal volume get evaluation-results /results/ "${RESULTS_DIR}/" 2>/dev/null || true
+    modal volume get evaluation-results / "${RESULTS_DIR}/" 2>/dev/null || true
 
     echo ""
     echo "Downloaded files:"
@@ -352,18 +363,18 @@ generate_summary() {
         for DATASET in "${DATASETS[@]}"; do
             DISPLAY_NAME="$(get_dataset_display_name "$DATASET")"
 
-            # Extract EM from metrics files
-            SEQ_METRICS="${RESULTS_DIR}/rag-sequence-nq_${DATASET}_e2e_metrics.txt"
-            TOKEN_METRICS="${RESULTS_DIR}/rag-token-nq_${DATASET}_e2e_metrics.txt"
-
+            # Extract EM from latest metrics.json
             SEQ_EM="N/A"
             TOKEN_EM="N/A"
 
-            if [[ -f "${SEQ_METRICS}" ]]; then
-                SEQ_EM=$(grep "Exact Match" "${SEQ_METRICS}" | grep -oE '[0-9]+\.[0-9]+' | head -1) || SEQ_EM="N/A"
+            SEQ_RUN_DIR="$(find_latest_run_dir "rag-sequence-nq" "${DATASET}")"
+            if [[ -n "${SEQ_RUN_DIR}" ]]; then
+                SEQ_EM="$(get_em_from_metrics "${SEQ_RUN_DIR}/metrics.json")"
             fi
-            if [[ -f "${TOKEN_METRICS}" ]]; then
-                TOKEN_EM=$(grep "Exact Match" "${TOKEN_METRICS}" | grep -oE '[0-9]+\.[0-9]+' | head -1) || TOKEN_EM="N/A"
+
+            TOKEN_RUN_DIR="$(find_latest_run_dir "rag-token-nq" "${DATASET}")"
+            if [[ -n "${TOKEN_RUN_DIR}" ]]; then
+                TOKEN_EM="$(get_em_from_metrics "${TOKEN_RUN_DIR}/metrics.json")"
             fi
 
             printf "| %-13s | %-9s | %-12s |\n" "${DISPLAY_NAME}" "${TOKEN_EM}" "${SEQ_EM}"

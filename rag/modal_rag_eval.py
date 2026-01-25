@@ -4,9 +4,8 @@ Modal RAG Evaluation - Optimized cloud execution for full 21M-passage wiki_dpr d
 
 This script provides an optimized RAG evaluation system on Modal's cloud platform with:
 - Cached dataset loading (saves 12-18 min per evaluation)
-- Idempotent FAISS index building (prevents costly rebuilds)
+- Prebuilt compressed FAISS index (no manual index build)
 - Structured results management (timestamped directories with metadata)
-- Lazy FAISS recovery (auto-builds if missing)
 - FP16 inference support (faster generation)
 - Upload verification (data integrity checks)
 - Subset mode for testing (use --num-files to load partial dataset)
@@ -170,15 +169,177 @@ def compute_file_hash(file_path):
     return sha256.hexdigest()
 
 
+INDEX_PATH_FILENAME = "wiki_dpr_compressed.faiss.path"
+WIKI_DPR_CONFIG_PREFIX = "psgs_w100.nq.compressed"
+EXPECTED_WIKI_DPR_ARROW_FILES = 161
+EXPECTED_NUM_PASSAGES = 21015324  # From paper
+PASSAGE_COUNT_TOLERANCE = 1000  # Allow small upstream dataset size drift
+
+
+def find_wiki_dpr_config_dirs(cache_dir: Path) -> List[Path]:
+    """Find cached wiki_dpr config directories (including fingerprinted variants)."""
+    root = cache_dir / "facebook___wiki_dpr"
+    if not root.exists():
+        return []
+    return sorted(root.glob(f"{WIKI_DPR_CONFIG_PREFIX}*"))
+
+
+def select_wiki_dpr_cache_dir(cache_dir: Path) -> Path | None:
+    """Choose the config dir with the most Arrow files."""
+    best_dir = None
+    best_count = 0
+    for config_dir in find_wiki_dpr_config_dirs(cache_dir):
+        count = len(list(config_dir.glob("0.0.0/*/wiki_dpr-train-*.arrow")))
+        if count > best_count:
+            best_count = count
+            best_dir = config_dir
+    return best_dir
+
+
+def find_wiki_dpr_arrow_files(cache_dir: Path) -> List[Path]:
+    """Return Arrow files from the best available config cache dir."""
+    config_dir = select_wiki_dpr_cache_dir(cache_dir)
+    if config_dir is None:
+        return []
+    files = list(config_dir.glob("0.0.0/*/wiki_dpr-train-*.arrow"))
+    return sorted(files)
+
+
+def resolve_prebuilt_faiss_index_path(cache_dir: Path) -> Path:
+    """Locate the prebuilt compressed FAISS index path in the dataset cache."""
+    path_file = cache_dir / INDEX_PATH_FILENAME
+    if path_file.exists():
+        cached = Path(path_file.read_text().strip())
+        if cached.exists():
+            return cached
+
+    search_roots = find_wiki_dpr_config_dirs(cache_dir)
+    if not search_roots:
+        raise FileNotFoundError(
+            "Compressed wiki_dpr cache not found. Run setup_wiki_dpr_dataset() first."
+        )
+
+    candidates = []
+    for root in search_roots:
+        candidates.extend(root.rglob("*.faiss"))
+    if not candidates:
+        raise FileNotFoundError(
+            "Prebuilt FAISS index not found in cache. Re-run setup_wiki_dpr_dataset()."
+        )
+
+    candidates.sort(key=lambda p: p.stat().st_size, reverse=True)
+    index_path = candidates[0]
+    path_file.write_text(str(index_path))
+    return index_path
+
+
+def read_volume_file_bytes(volume, path: str) -> bytes:
+    """Read a Modal volume file and return raw bytes."""
+    content = volume.read_file(path)
+    if isinstance(content, (bytes, bytearray)):
+        return bytes(content)
+    return b"".join(content)
+
+
+def find_faiss_in_hf_cache(hf_home: Path) -> Path | None:
+    """Locate FAISS index in HF hub cache."""
+    hub_root = hf_home / "hub" / "datasets--facebook--wiki_dpr"
+    if not hub_root.exists():
+        return None
+
+    candidates = list(hub_root.rglob("*.faiss"))
+    if not candidates:
+        return None
+
+    candidates.sort(key=lambda p: p.stat().st_size, reverse=True)
+    return candidates[0]
+
+
+def download_faiss_index_to_data(cache_dir: Path, arrow_files: List[Path]) -> Path:
+    """Download the FAISS index file directly into the /data cache."""
+    if not arrow_files:
+        raise FileNotFoundError("Arrow files missing; cannot place FAISS index.")
+
+    try:
+        from huggingface_hub import hf_hub_download
+    except Exception as e:
+        raise RuntimeError(f"huggingface_hub is required to download index: {e}")
+
+    target_dir = arrow_files[0].parent
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    index_relpath = "index/psgs_w100.nq.IVF4096_HNSW128_PQ128-IP-train.faiss"
+    index_path = hf_hub_download(
+        repo_id="facebook/wiki_dpr",
+        repo_type="dataset",
+        filename=index_relpath,
+        local_dir=str(target_dir),
+        local_dir_use_symlinks=False,
+    )
+
+    index_path = Path(index_path)
+    (cache_dir / INDEX_PATH_FILENAME).write_text(str(index_path))
+    return index_path
+
+
+def ensure_faiss_in_data_cache(cache_dir: Path, arrow_files: List[Path]) -> Path | None:
+    """Ensure the FAISS index exists in /data by copying from HF cache if needed."""
+    if not arrow_files:
+        return None
+
+    # First try to resolve existing index in /data
+    try:
+        return resolve_prebuilt_faiss_index_path(cache_dir)
+    except FileNotFoundError:
+        pass
+
+    arrow_parent = arrow_files[0].parent
+    index_src = find_faiss_in_hf_cache(Path("/models"))
+    if index_src is None:
+        print("⚠️  FAISS index not found in HF cache; downloading index only...")
+        return download_faiss_index_to_data(cache_dir, arrow_files)
+
+    import shutil
+
+    arrow_parent.mkdir(parents=True, exist_ok=True)
+    dest = arrow_parent / index_src.name
+    if dest.exists() and dest.stat().st_size > 0:
+        (cache_dir / INDEX_PATH_FILENAME).write_text(str(dest))
+        return dest
+
+    shutil.copy2(index_src, dest)
+    (cache_dir / INDEX_PATH_FILENAME).write_text(str(dest))
+    return dest
+
+
+def attach_prebuilt_faiss_index(indexed_dataset, cache_dir: Path) -> None:
+    """Attach the prebuilt compressed FAISS index to the dataset."""
+    try:
+        existing = indexed_dataset.list_indexes()
+    except Exception:
+        existing = []
+
+    if "embeddings" in existing:
+        print("✓ FAISS index already attached")
+        return
+
+    index_path = resolve_prebuilt_faiss_index_path(cache_dir)
+    print(f"Loading pre-built compressed FAISS index from {index_path}...")
+    start_time = time.time()
+    indexed_dataset.load_faiss_index("embeddings", str(index_path))
+    elapsed = time.time() - start_time
+    print(f"✓ FAISS index loaded in {elapsed:.1f}s (pre-built compressed)")
+
+
 @app.local_entrypoint()
 def setup_dpr_data(force: bool = False, verify: bool = True):
     """
     Upload DPR evaluation data to Modal volume with optional verification.
 
-    Note: Always removes and replaces existing files (Modal requirement).
+    Note: Replaces existing files unless the remote manifest matches and force=False.
 
     Args:
-        force: Reserved for future use (currently unused)
+        force: If True, re-upload even if the remote manifest matches
         verify: If True, compute and save file hashes for integrity checks
     """
     from pathlib import Path
@@ -222,6 +383,19 @@ def setup_dpr_data(force: bool = False, verify: bool = True):
             }
             print(f"  {file_path.name}: {file_hash[:16]}... ({file_size:,} bytes)")
         print()
+
+        # Skip upload if existing manifest matches and not forced
+        if not force:
+            try:
+                remote_manifest = read_volume_file_bytes(dpr_data_volume, "/.manifest.json")
+                remote_manifest = json.loads(remote_manifest.decode("utf-8"))
+                if remote_manifest == manifest:
+                    print("✓ DPR data already up to date; skipping upload.")
+                    return {"status": "cached", "files_uploaded": 0, "verified": True}
+            except FileNotFoundError:
+                pass
+            except Exception as e:
+                print(f"  Note: Could not read remote manifest ({e})")
 
     # Remove existing files first (must be done BEFORE batch_upload)
     print("Checking for existing files...")
@@ -391,15 +565,19 @@ def download_from_huggingface(dataset: str = "all"):
 
 @app.function(
     image=image,
-    volumes={"/data": wiki_dpr_volume},
+    volumes={
+        "/data": wiki_dpr_volume,
+        "/models": hf_model_volume,
+    },
     cpu=4,
     memory=8192,
-    timeout=21600,  # 6 hours for ~70GB download (no_index config)
+    timeout=21600,  # 6 hours for ~70GB download (compressed config)
 )
 def setup_wiki_dpr_dataset():
     """
     Download and cache wiki_dpr dataset with pre-built compressed FAISS index.
     One-time setup, takes ~2-3 hours for ~71GB (compressed index + embeddings), costs ~$1-2.
+    If already cached, reuses existing data and skips download.
     
     IMPORTANT: Uses 'compressed' config (matches RAG paper methodology).
     - Pre-built FAISS index (IVF4096_HNSW128_PQ128)
@@ -417,22 +595,66 @@ def setup_wiki_dpr_dataset():
     print(f"Index type: IVF4096_HNSW128_PQ128 (matches RAG paper)")
     print()
 
+    cache_dir = Path("/data")
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    arrow_files = find_wiki_dpr_arrow_files(cache_dir)
+    has_full_cache = len(arrow_files) >= EXPECTED_WIKI_DPR_ARROW_FILES
+    index_path = None
+
+    if has_full_cache:
+        index_path = ensure_faiss_in_data_cache(cache_dir, arrow_files)
+
+    if has_full_cache and index_path is not None:
+        print("✓ wiki_dpr cache already present; skipping download.")
+        print(f"Arrow files: {len(arrow_files)}")
+        print(f"Index cached at: {index_path}")
+        return {
+            "status": "cached",
+            "num_passages": EXPECTED_NUM_PASSAGES,
+            "index_path": str(index_path),
+        }
+    if has_full_cache and index_path is None:
+        raise FileNotFoundError(
+            "Arrow files found but FAISS index missing after cache checks. "
+            "Ensure HF cache is available or download the index file."
+        )
+
+    def load_dataset_with_index():
+        return datasets.load_dataset(
+            "facebook/wiki_dpr",
+            "psgs_w100.nq.compressed",  # Use compressed pre-built index (paper default)
+            split="train",
+            cache_dir=str(cache_dir),
+            trust_remote_code=True,
+            with_embeddings=True,
+            with_index=True,
+            index_name="compressed",
+            download_mode=datasets.DownloadMode.REUSE_DATASET_IF_EXISTS,
+        )
+
     # Load dataset from HuggingFace Hub with pre-built compressed index
     print("Loading wiki_dpr dataset from HuggingFace Hub...")
     start_time = time.time()
 
-    dataset = datasets.load_dataset(
-        "facebook/wiki_dpr",
-        "psgs_w100.nq.compressed",  # Use compressed pre-built index (paper default)
-        split="train",
-        cache_dir="/data",
-        trust_remote_code=True,
-    )
+    try:
+        dataset = load_dataset_with_index()
+    except FileNotFoundError as e:
+        missing = getattr(e, "filename", None)
+        if missing and str(missing).startswith(str(cache_dir)):
+            Path(missing).parent.mkdir(parents=True, exist_ok=True)
+            dataset = load_dataset_with_index()
+        else:
+            raise
 
     elapsed = time.time() - start_time
     print(f"Dataset loaded successfully in {elapsed:.1f} seconds")
     print(f"Total passages: {len(dataset):,}")
     print(f"Dataset cached at: /data/wiki_dpr/")
+    index_path = ensure_faiss_in_data_cache(cache_dir, find_wiki_dpr_arrow_files(cache_dir))
+    if index_path:
+        print(f"Index cached at: {index_path}")
+    else:
+        print("⚠️  Index not found after download; check dataset cache.")
     print()
 
     # Commit volume to persist changes
@@ -472,13 +694,14 @@ def prepare_concatenated_dataset():
         return {"status": "cached", "num_passages": len(ds)}
 
     # Load and concatenate Arrow files
-    arrow_pattern = "facebook___wiki_dpr/psgs_w100.nq.compressed/0.0.0/*/wiki_dpr-train-*.arrow"
-    arrow_files = sorted(cache_dir.glob(arrow_pattern))
+    arrow_files = find_wiki_dpr_arrow_files(cache_dir)
 
     if not arrow_files:
         raise FileNotFoundError(
             "No Arrow files found. Run setup_wiki_dpr_dataset() first."
         )
+    if len(arrow_files) < EXPECTED_WIKI_DPR_ARROW_FILES:
+        print(f"⚠️  Found only {len(arrow_files)} Arrow files (expected {EXPECTED_WIKI_DPR_ARROW_FILES})")
 
     print(f"⏳ Concatenating {len(arrow_files)} Arrow files...")
     start_time = time.time()
@@ -515,6 +738,9 @@ def load_wiki_dpr_dataset_cached(num_files=None):
     Returns:
         datasets.Dataset: Wikipedia passages with embeddings + FAISS index
                          (21M passages full, ~1.3M if num_files=10)
+
+    Raises:
+        FileNotFoundError: If cached Arrow files are missing.
     """
     import datasets
     from pathlib import Path
@@ -522,8 +748,6 @@ def load_wiki_dpr_dataset_cached(num_files=None):
 
     cache_dir = Path("/data")
     concatenated_path = cache_dir / "wiki_dpr_concatenated"
-    EXPECTED_NUM_PASSAGES = 21015324  # From paper
-
     # Fast path: load from concatenated cache (only if loading full dataset)
     if concatenated_path.exists() and num_files is None:
         print(f"⚡ Loading cached dataset from {concatenated_path}...")
@@ -532,12 +756,18 @@ def load_wiki_dpr_dataset_cached(num_files=None):
         load_time = time.time() - start
 
         # Validate dataset size
-        if len(ds) == EXPECTED_NUM_PASSAGES:
+        delta = abs(len(ds) - EXPECTED_NUM_PASSAGES)
+        if delta == 0:
             print(f"✓ Loaded {len(ds):,} passages in {load_time:.1f}s (validated)")
             return ds
-        else:
-            print(f"⚠️  Cache validation failed: expected {EXPECTED_NUM_PASSAGES:,} passages, got {len(ds):,}")
-            print(f"⚠️  Falling back to Arrow files...")
+        if delta <= PASSAGE_COUNT_TOLERANCE:
+            print(
+                "⚠️  Cache size off by "
+                f"{delta:,} passages (expected {EXPECTED_NUM_PASSAGES:,}, got {len(ds):,}); using cache anyway."
+            )
+            return ds
+        print(f"⚠️  Cache validation failed: expected {EXPECTED_NUM_PASSAGES:,} passages, got {len(ds):,}")
+        print("⚠️  Falling back to Arrow files...")
 
     # Fallback: load from Arrow files (slow)
     if num_files is None:
@@ -545,18 +775,11 @@ def load_wiki_dpr_dataset_cached(num_files=None):
     else:
         print(f"⚡ SUBSET MODE: Loading {num_files} of 161 Arrow files...")
 
-    arrow_pattern = "facebook___wiki_dpr/psgs_w100.nq.compressed/0.0.0/*/wiki_dpr-train-*.arrow"
-    arrow_files = sorted(cache_dir.glob(arrow_pattern))
+    arrow_files = find_wiki_dpr_arrow_files(cache_dir)
 
     if not arrow_files:
-        # Final fallback: download from HuggingFace
-        print("⚠️  No Arrow files found. Downloading from HuggingFace (~2-3 hours)...")
-        indexed_dataset = datasets.load_dataset(
-            "facebook/wiki_dpr",
-            "psgs_w100.nq.compressed",  # Pre-built compressed index
-            split="train",
-            cache_dir="/data",
-            trust_remote_code=True,
+        raise FileNotFoundError(
+            "No Arrow files found in cache. Run setup_wiki_dpr_dataset() first."
         )
     else:
         # Subset support: use only first N files
@@ -572,8 +795,13 @@ def load_wiki_dpr_dataset_cached(num_files=None):
         print(f"✓ Concatenated in {time.time() - start:.1f}s")
 
     # Validate final dataset
-    if num_files is None and len(indexed_dataset) != EXPECTED_NUM_PASSAGES:
-        print(f"⚠️  Warning: Dataset has {len(indexed_dataset):,} passages (expected {EXPECTED_NUM_PASSAGES:,})")
+    if num_files is None:
+        delta = abs(len(indexed_dataset) - EXPECTED_NUM_PASSAGES)
+        if delta > PASSAGE_COUNT_TOLERANCE:
+            print(
+                f"⚠️  Warning: Dataset has {len(indexed_dataset):,} passages "
+                f"(expected {EXPECTED_NUM_PASSAGES:,})"
+            )
     elif num_files is not None:
         print(f"✓ Subset loaded: {len(indexed_dataset):,} passages from {num_files} files")
 
@@ -1060,7 +1288,6 @@ def evaluate_batch_e2e_impl(
     image=image,
     volumes={
         "/data": wiki_dpr_volume,
-        "/indexes": faiss_index_volume,
         "/models": hf_model_volume,
         "/results": results_volume,
         "/dpr_data": dpr_data_volume,
@@ -1116,7 +1343,7 @@ def evaluate_retrieval(
     print(f"✓ Loaded dataset with {len(indexed_dataset):,} passages")
 
     # For subset mode, build FAISS index on-the-fly (faster than downloading full index)
-    # For full dataset, pre-built compressed index is automatically available
+    # For full dataset, load the pre-built compressed index from cache
     if num_files is not None:
         print("Building FAISS index for subset (this will take ~1-2 min)...")
         start_time = time.time()
@@ -1124,13 +1351,7 @@ def evaluate_retrieval(
         elapsed = time.time() - start_time
         print(f"✓ FAISS index built in {elapsed:.1f}s")
     else:
-        # Full dataset: pre-built compressed index is included in dataset
-        # Just need to build the index from the embedded index data
-        print("Loading pre-built compressed FAISS index...")
-        start_time = time.time()
-        indexed_dataset.add_faiss_index("embeddings", metric_type=faiss.METRIC_INNER_PRODUCT)
-        elapsed = time.time() - start_time
-        print(f"✓ FAISS index loaded in {elapsed:.1f}s (pre-built compressed)")
+        attach_prebuilt_faiss_index(indexed_dataset, Path("/data"))
 
     indexed_dataset.set_format("numpy", columns=["embeddings"], output_all_columns=True)
     print()
@@ -1224,7 +1445,6 @@ def evaluate_retrieval(
     image=image,
     volumes={
         "/data": wiki_dpr_volume,
-        "/indexes": faiss_index_volume,
         "/models": hf_model_volume,
         "/results": results_volume,
         "/dpr_data": dpr_data_volume,
@@ -1296,7 +1516,7 @@ def evaluate_e2e(
     print(f"✓ Loaded dataset with {len(indexed_dataset):,} passages")
 
     # For subset mode, build FAISS index on-the-fly (faster than downloading full index)
-    # For full dataset, pre-built compressed index is automatically available
+    # For full dataset, load the pre-built compressed index from cache
     if num_files is not None:
         print("Building FAISS index for subset (this will take ~1-2 min)...")
         start_time = time.time()
@@ -1304,13 +1524,7 @@ def evaluate_e2e(
         elapsed = time.time() - start_time
         print(f"✓ FAISS index built in {elapsed:.1f}s")
     else:
-        # Full dataset: pre-built compressed index is included in dataset
-        # Just need to build the index from the embedded index data
-        print("Loading pre-built compressed FAISS index...")
-        start_time = time.time()
-        indexed_dataset.add_faiss_index("embeddings", metric_type=faiss.METRIC_INNER_PRODUCT)
-        elapsed = time.time() - start_time
-        print(f"✓ FAISS index loaded in {elapsed:.1f}s (pre-built compressed)")
+        attach_prebuilt_faiss_index(indexed_dataset, Path("/data"))
 
     indexed_dataset.set_format("numpy", columns=["embeddings"], output_all_columns=True)
     print()
@@ -1465,7 +1679,7 @@ def evaluate_e2e(
 
 @app.local_entrypoint()
 def setup_all():
-    """Complete setup: DPR data, Wiki dataset, concatenated cache, and FAISS index."""
+    """Complete setup: DPR data, Wiki dataset, and concatenated cache."""
     from pathlib import Path
     import time
 
@@ -1474,46 +1688,24 @@ def setup_all():
     print("=" * 80)
     print()
 
-    # Step 1: Upload DPR evaluation data
-    print("Step 1/4: Uploading DPR evaluation data...")
-    local_data_dir = Path("local/data/dpr_data")
-
-    if not local_data_dir.exists():
-        raise FileNotFoundError(
-            f"Local DPR data directory not found: {local_data_dir}\n"
-            "Please ensure you have the evaluation data in local/data/dpr_data/"
-        )
-
-    files = [f for f in local_data_dir.glob("*") if f.is_file() and not f.name.startswith(".")]
-    print(f"Uploading {len(files)} DPR data files to Modal volume...")
-    with dpr_data_volume.batch_upload() as batch:
-        for file_path in files:
-            remote_path = f"/{file_path.name}"
-            batch.put_file(str(file_path), remote_path)
-            print(f"  Uploaded: {file_path.name}")
-
-    print("✓ DPR data upload complete!")
+    # Step 1: Upload DPR evaluation data (handles existing files)
+    print("Step 1/3: Uploading DPR evaluation data...")
+    setup_dpr_data(verify=True)
     print()
 
     # Step 2: Download wiki_dpr dataset
-    print("Step 2/4: Downloading Wikipedia dataset (70GB, ~2-3 hours)...")
+    print("Step 2/3: Downloading Wikipedia dataset (70GB, ~2-3 hours)...")
     dataset_result = setup_wiki_dpr_dataset.remote()
     print(f"✓ Dataset setup complete: {dataset_result}")
     print()
 
     # Step 3: Prepare concatenated cache (NEW - saves 60-96 min per Phase A)
-    print("Step 3/4: Preparing concatenated dataset cache (~15-20 min)...")
+    print("Step 3/3: Preparing concatenated dataset cache (~15-20 min)...")
     cache_result = prepare_concatenated_dataset.remote()
     if cache_result["status"] == "created":
         print(f"✓ Created cache with {cache_result['num_passages']:,} passages")
     else:
         print(f"✓ Cache already exists with {cache_result['num_passages']:,} passages")
-    print()
-
-    # Step 4: Build FAISS index
-    print("Step 4/4: Building FAISS index (60-90 min)...")
-    index_result = build_faiss_index.remote()
-    print(f"✓ Index build complete: {index_result}")
     print()
 
     print("=" * 80)
@@ -1529,18 +1721,17 @@ def setup_all():
 def setup_dataset():
     """Step 2 only: Download wiki_dpr dataset."""
     print("Downloading wiki_dpr dataset...")
-    print("This will take 2-3 hours (~70GB, 161 Arrow files, no_index config)...")
+    print("This will take 2-3 hours (~70GB, 161 Arrow files, compressed config)...")
     dataset_result = setup_wiki_dpr_dataset.remote()
     print(f"Dataset setup complete: {dataset_result}")
 
 
 @app.local_entrypoint()
 def setup_index():
-    """Step 3 only: Build FAISS index."""
-    print("Building FAISS index...")
-    print("This will take 60-90 minutes on a 64GB instance...")
-    index_result = build_faiss_index.remote()
-    print(f"Index build complete: {index_result}")
+    """Deprecated: prebuilt compressed index is used; no manual build required."""
+    print("FAISS index build is deprecated. Prebuilt compressed index is used.")
+    print("No action needed.")
+    return {"status": "deprecated"}
 
 
 @app.local_entrypoint()

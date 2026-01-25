@@ -96,7 +96,7 @@ if [[ "${SKIP_CHECKS}" -eq 0 ]]; then
     # Check 3: Modal volumes
     echo -n "Checking Modal volumes... "
     VOLUMES_OK=1
-    for vol in wiki-dpr-dataset faiss-index-cache hf-model-cache; do
+    for vol in wiki-dpr-dataset hf-model-cache; do
         if ! modal volume ls "$vol" &>/dev/null; then
             echo -e "${RED}✗ Missing: $vol${NC}"
             VOLUMES_OK=0
@@ -210,7 +210,7 @@ echo ""
 ./run_phase_a.sh
 
 # Check if evaluations completed
-METRICS_COUNT=$(ls -1 results/phase_a/*_e2e_metrics.txt 2>/dev/null | wc -l)
+METRICS_COUNT=$(find results/phase_a -maxdepth 2 -type f -name metrics.json 2>/dev/null | wc -l | tr -d ' ')
 
 if [[ $METRICS_COUNT -eq 8 ]]; then
     echo ""
