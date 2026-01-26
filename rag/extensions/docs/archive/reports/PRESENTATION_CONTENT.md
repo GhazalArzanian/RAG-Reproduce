@@ -166,6 +166,39 @@ RAG combines two types of knowledge:
 
 ---
 
+#### Slide 6b: Evaluation Pipeline (Mermaid)
+
+**Title**: Evaluation Pipeline (Local + Modal)
+
+**Content**:
+
+```mermaid
+flowchart LR
+  subgraph Local
+    A[DPR eval datasets] --> B[download_dpr_eval.py / prepare_dpr_eval.sh]
+    B --> C[extensions/local/data/dpr_data]
+    C --> D[run_eval.py / eval_rag.py]
+    D --> E[extensions/results/phase_a_local]
+  end
+  subgraph Modal
+    C -->|upload| F[dpr-data-volume]
+    G[wiki_dpr + FAISS index] --> H[modal_rag_eval.py]
+    I[hf-model-cache] --> H
+    F --> H
+    H --> J[evaluation-results volume]
+  end
+  J --> K[extensions/results/phase_a]
+  K --> L[parse_results.py]
+  L --> M[table1_results.json]
+  L --> N[plot_results.py -> figures]
+```
+
+**Visual**:
+- Render Mermaid to a clean pipeline diagram
+- Use two swimlanes: Local vs Modal
+
+---
+
 #### Slide 7: Critical Configuration Details
 
 **Title**: Alignment with Paper Methodology
@@ -246,7 +279,7 @@ RAG combines two types of knowledge:
 - ✅ Inspect actual predictions (qualitative)
 - ✅ Quantify error patterns (statistical)
 - ⏸️ Retrieval-only evaluation (deferred)
-- ⏸️ FP16 precision test (deferred)
+- ✅ FP16 precision test (completed)
 
 **Cost-Conscious Strategy**:
 - Start with FREE analysis of existing results
@@ -348,7 +381,7 @@ Question 7: "foxborough, massachusetts" ✓
 - Paper mentions "Thorough Decoding" for Sequence
 - May require specific parameter not in documentation
 
-**Status**: Diagnostic test pending (FP16 disabled)
+**Status**: FP16 disabled fixes garbage outputs; gap to paper remains
 
 **Visual**:
 - Code snippet showing identical generation calls
@@ -404,7 +437,7 @@ Question 7: "foxborough, massachusetts" ✓
 
 **Content**:
 
-**Given Broken RAG-Sequence**: Focus extensions on working model (RAG-Token)
+**Given FP16 sensitivity**: Focus extensions on stable baseline (RAG-Token)
 
 **Research Questions**:
 
@@ -613,6 +646,65 @@ Question 7: "foxborough, massachusetts" ✓
 
 ---
 
+### SECTION 4B: PHASE B (FINETUNING) (3-4 minutes)
+
+---
+
+#### Slide 19b: Phase B Overview - MS-MARCO Finetuning
+
+**Title**: Phase B Scope (Table 3 Reproduction)
+
+**Content**:
+
+**Goal**: Reproduce Table 3 from the RAG paper (MS-MARCO finetuning)
+
+**Dataset**:
+- MS-MARCO (clean subset available locally)
+- ~727 usable QA pairs after filtering (from 5,000 samples)
+
+**Method**:
+- LoRA finetuning on `facebook/rag-token-nq`
+- 3 epochs, small batch, low compute
+- Compare zero-shot vs finetuned EM/F1 on held-out split
+
+**Why LoRA**:
+- Fast + cheap on limited data
+- Minimal GPU memory footprint
+- Reproducible on T4-class GPUs
+
+**Visual**:
+- Pipeline: MS-MARCO → LoRA finetune → merged checkpoint → evaluation
+- Highlight “Phase B = finetuning extension” banner
+
+---
+
+#### Slide 19c: Phase B Status & Results
+
+**Title**: Phase B Progress & Metrics
+
+**Content**:
+
+**Current status**:
+- ✅ MS-MARCO subset prepared (727 clean pairs)
+- ⏳ LoRA finetuning run (pending or in progress)
+- ⏳ Evaluation on test split (pending)
+
+**Results template**:
+
+| Model | EM | F1 | Delta |
+|-------|----|----|-------|
+| Zero-shot (rag-token-nq) | [X]% | [Y]% | — |
+| LoRA finetuned | [X]% | [Y]% | +[Δ] |
+
+**Key takeaway (expected)**:
+- Finetuning should improve EM/F1 by ~5-15 points on MS-MARCO
+
+**Visual**:
+- Before/after bar chart (EM, F1)
+- Training curve (if available)
+
+---
+
 ### SECTION 5: CONCLUSIONS (2-3 minutes)
 
 ---
@@ -624,8 +716,8 @@ Question 7: "foxborough, massachusetts" ✓
 **Content**:
 
 **1. Reproducibility is Hard**
-- Found critical bug in RAG-Sequence implementation
-- 5-6× more garbage outputs than RAG-Token
+- Found critical FP16 precision bug in RAG-Sequence
+- 5-6× more garbage outputs in FP16; fixed by disabling FP16
 - Even with official code, hidden bugs exist
 
 **2. Systematic Evaluation Reveals Issues**
@@ -671,16 +763,20 @@ Question 7: "foxborough, massachusetts" ✓
 3. **Comprehensive RAG-Sequence Bug Analysis** (NEW)
    - Documented 5-6× garbage output rate
    - 899 instances of repeated punctuation
-   - Hypothesis: FP16 or marginalization bug
+   - Confirmed FP16 precision as primary culprit
 
-4. **Systematic Methodology Documentation** (NEW)
+4. **Phase B Finetuning Pipeline** (NEW)
+   - MS-MARCO subset preparation and LoRA training plan
+   - Reproducible finetuning workflow for Table 3
+
+5. **Systematic Methodology Documentation** (NEW)
    - PHASE_A_COMPLETE.md: All configuration details
    - PAPER_ALIGNMENT.md: Exact methodology matching
    - METHODOLOGY_CHANGES.md: Jan 24 index update
    - Enables future researchers to build on our work
 
 **Visual**:
-- Four boxes highlighting novel contributions
+- Five boxes highlighting novel contributions
 - "NEW" badges for each
 - GitHub icon pointing to documentation
 
@@ -693,15 +789,17 @@ Question 7: "foxborough, massachusetts" ✓
 **Content**:
 
 **Current Limitations**:
-1. RAG-Sequence bug not yet fixed (FP16 test pending)
+1. RAG-Sequence improved with FP16 off, but still below paper
 2. Dev sets vs test sets (unavoidable)
 3. Resource constraints (full hyperparameter search expensive)
 4. Single random seed (42) - no variance analysis
+5. Phase B finetuning results pending
 
 **Future Work**:
 
 **Short-term** (1-2 weeks):
-- Test FP16 fix for RAG-Sequence
+- Complete Phase B finetuning (MS-MARCO)
+- Finish CuratedTrec evaluation
 - Complete generation parameter grid search
 - Add statistical significance tests
 - Cross-encoder reranking experiment
@@ -967,6 +1065,7 @@ p(y|x) = Π_i Σ_z p(y_i|x,z,y₁...y_{i-1}) p(z|x)
 - Methodology: 4-5 min (Slides 5-8)
 - Root Cause: 5-6 min (Slides 9-13)
 - Extensions: 4-5 min (Slides 14-19)
+- Phase B: 3-4 min (Slides 19b-19c)
 - Conclusions: 2-3 min (Slides 20-24)
 - Q&A: 3-5 min (with backup slides)
 
@@ -1013,11 +1112,13 @@ p(y|x) = Π_i Σ_z p(y_i|x,z,y₁...y_{i-1}) p(z|x)
 2. k_ablation_results.json (after experiments)
 3. generation_ablation_results.json (after experiments)
 4. failure_analysis.json (after analysis)
+5. msmarco_comparison.json (after Phase B)
 
 **Documentation**:
 1. PHASE_1_DIAGNOSTICS.md (✅ created)
 2. RESULTS_ANALYSIS.md (after ablations)
 3. results_summary.md (after ablations)
+4. PHASE_B_RESULTS.md (after Phase B)
 
 ---
 
@@ -1025,11 +1126,13 @@ p(y|x) = Π_i Σ_z p(y_i|x,z,y₁...y_{i-1}) p(z|x)
 
 **Before creating slides**:
 - [ ] Complete Phase 1 diagnostics (✅ done)
-- [ ] Decide on FP16 fix attempt (decision pending)
+- [ ] FP16 fix attempt (✅ done)
 - [ ] Run k-value ablation (pending)
 - [ ] Run generation parameter ablation (pending)
 - [ ] Complete failure mode analysis (pending)
 - [ ] Run CuratedTrec evaluations (pending)
+- [ ] Run Phase B finetuning (MS-MARCO) (pending)
+- [ ] Evaluate baseline vs finetuned on MS-MARCO (pending)
 
 **Slide creation**:
 - [ ] Extract figures from paper (architecture diagram, formulas)
