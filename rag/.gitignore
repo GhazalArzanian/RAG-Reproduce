@@ -14,14 +14,14 @@ venv/
 env/
 ENV/
 .venv
-local/venv/
-local/venv.*/
+extensions/local/venv/
+extensions/local/venv.*/
 *.bak/
 
 # Local development directories
-local/data/dpr_data/
-local/datasets_cache/
-local/hf_cache/
+extensions/local/data/dpr_data/
+extensions/local/datasets_cache/
+extensions/local/hf_cache/
 
 
 # IDE
@@ -56,6 +56,8 @@ cache/
 *_cache/
 datasets_cache/
 hf_cache/
+extensions/local/transformers_cache/
+extensions/data/
 
 # Logs
 *.log
@@ -64,7 +66,8 @@ wandb/
 
 # Evaluation results
 predictions.txt
-results/
+predictions_*.txt
+extensions/results/
 eval_results/
 
 # Secrets and config
@@ -79,5 +82,5 @@ credentials.json
 scratch/
 
 # Diagnostic and experimental scripts
-experiments/debug/
+extensions/experiments/debug/
 diagnostic_*.py

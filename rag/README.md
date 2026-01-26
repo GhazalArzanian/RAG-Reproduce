@@ -15,6 +15,11 @@ Read more about RAG  at https://arxiv.org/abs/2005.11401.
 
 ⚠️ This project should be run with pytorch-lightning==1.3.1 which has a potential security vulnerability
 
+# Extensions
+
+This repository contains additional evaluation tooling and documentation under `extensions/`.
+See `extensions/README.md` for the organized entry points.
+
 # Finetuning
 
 Our finetuning logic is based on scripts from [`examples/legacy/seq2seq`](https://github.com/huggingface/transformers/tree/main/examples/legacy/seq2seq). We accept training data in the same format as specified there - we expect a directory consisting of 6 text files:
